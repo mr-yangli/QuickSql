@@ -329,9 +329,12 @@ public interface IBulkStrategy
     /// 交回的是句尾而不是整句：内核已经按方言的发出口拼好了 INSERT 的列与 VALUES，这一颗只补它后面那一段
     /// （MySQL 血统的行别名加 ON DUPLICATE KEY UPDATE、PG 血统的 ON CONFLICT DO UPDATE）——拆成句尾为的是
     /// 让列清单、VALUES 的形状与参数表只有一处真相，provider 不许自己再拼一遍 VALUES（它一旦拼了，
-    /// 分块与取号就跟着有第二个出处）。两种形状都是量出来的，不是从文档抄的：MySQL 8.4 上老的 VALUES(col)
-    /// 写法仍然收下但每句报"后续版本移除"的告警，所以接 8.0.19+ 的行别名写法；PG 的 ON CONFLICT 三值批同样收下。
+    /// 分块与取号就跟着有第二个出处）。MySQL 8.4 上老的 VALUES(col) 写法仍然收下但每句报"后续版本移除"
+    /// 的告警，所以接 8.0.19+ 的行别名写法；PG 的 ON CONFLICT 三值批同样收下。这里既有行别名形状有活库读数，
+    /// 主键守卫的语义由离线回归断言，仍需活库复核。
     /// 缺键就插是这一档与 Merged 档的语义差而不是速度差，所以 Auto 永远不取它。
+    /// 实现只允许全部主键与源行一致时覆盖 Settable；MySQL 的 ON DUPLICATE KEY UPDATE 还会响应
+    /// 非主键唯一键，必须用主键判据守住赋值，让那种冲突不覆盖已有行。复合键必须整体比较。
     /// 两道拒收（全局过滤器在场、主键由库给值而调用方没给键）不在这一颗里：那一半是这条链的形状，由内核拒。</summary>
     string? UpsertClause(UpsertColumns columns) => null;
 

@@ -641,7 +641,7 @@ public sealed class BulkWriteLayerTests
     }
 
     [Fact]
-    public void The_MySQL_tail_is_the_row_alias_shape_and_not_the_deprecated_VALUES_one()
+    public void The_MySQL_tail_is_a_row_alias_upsert_guarded_by_the_primary_key()
     {
         var plan = MySql.Orm().UpdateRange(rows(2)).WithBulk(BulkWriteMethod.Upsert).Explain();
         var text = plan.Commands[0].Text;
@@ -655,14 +655,19 @@ public sealed class BulkWriteLayerTests
         // 行别名那一形（8.0.19+）而不是 VALUES(col)：后者在 8.4.8 上每句带两条 Warning 1287，
         // 探针把两种都量过，本仓库选没有警告的那一种【实测·obj/logs/v40-upsert-shapes2.log】。
         Checks.Has("AS `fs`(", text);
-        Checks.Has(") ON DUPLICATE KEY UPDATE ", text);
-        Checks.Has("`CustomerName` = `fs`.`CustomerName`", text);
-        Checks.Has("`Note` = `fs`.`Note`", text);
-        Checks.Absent("= VALUES(", text);
 
-        // 主键进别名清单（它必须是 VALUES 列清单的镜像）而不进 SET：改自己的键不是整行更新。
-        Assert.Equal(2, Checks.Occurrences(text, "`Id`"));
-        Checks.Absent("`Id` = `fs`", text);
+        // 每一列都以主键判据守住：主键相同才更新；MySQL 因非主键唯一键进重复分支时，七列都取原值。
+        var settable = new[] { "CustomerName", "CustomerId", "Amount", "State", "CreatedAt", "PaidAt", "Note" };
+        var assignments = string.Join(", ", settable.Select(static column =>
+            $"`{column}` = IF(`Id` = `fs`.`Id`, `fs`.`{column}`, `{column}`)"));
+
+        Checks.Has("ON DUPLICATE KEY UPDATE " + assignments, text);
+        Assert.Equal(7, Checks.Occurrences(text, " = IF("));
+        Checks.Absent("= VALUES(", text);
+        Checks.Absent("`CustomerName` = `fs`.", text);
+
+        // 主键只进 INSERT 与行别名清单，不在赋值列里；`Id` = `fs`.`Id` 只作为 IF 的判据出现。
+        Checks.Absent("UPDATE `Id` =", text);
 
         // 别名本身也过方言的取号口——反引号不是 provider 手拼的。
         Checks.Has("AS `fs`", text);
@@ -709,9 +714,11 @@ public sealed class BulkWriteLayerTests
         Checks.Has("ON CONFLICT (\"Book\", \"Line\") DO UPDATE SET \"Memo\" = EXCLUDED.\"Memo\"", pg.Commands[0].Text);
 
         // 别名清单按 VALUES 的列序（可写 ++ 键）而不是按两份清单各拼一遍——错一位就是把值写进别人的列。
+        // IF 用 AND 核对全部复合键；只匹配其中一颗时 Memo 保持原值。
         var mysql = MySql.Orm().UpdateRange(rows).WithBulk(BulkWriteMethod.Upsert).Explain();
 
-        Checks.Has("AS `fs`(`Memo`, `Book`, `Line`) ON DUPLICATE KEY UPDATE `Memo` = `fs`.`Memo`", mysql.Commands[0].Text);
+        Checks.Has("AS `fs`(`Memo`, `Book`, `Line`) ON DUPLICATE KEY UPDATE " +
+                   "`Memo` = IF(`Book` = `fs`.`Book` AND `Line` = `fs`.`Line`, `fs`.`Memo`, `Memo`)", mysql.Commands[0].Text);
 
         // 每行 1 颗载荷 + 2 颗键 = 3 颗，两行 6 颗。
         Assert.Equal(6, mysql.Commands[0].Parameters.Count);

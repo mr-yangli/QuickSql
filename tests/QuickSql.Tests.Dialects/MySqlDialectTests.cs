@@ -811,6 +811,33 @@ public sealed class MySqlDialectTests
     }
 
     [Fact]
+    public void A_non_primary_unique_key_conflict_keeps_existing_values_in_every_assignment()
+    {
+        // MySQL 的重复分支不区分冲突索引：假设 ExternalCode 是唯一键而 Id 是主键，
+        // 源行 Id 不同时，每个 IF 都必须取目标列原值。这里钉的是离线段子的语义，活库行为仍待复核。
+        var columns = new UpsertColumns(
+            ["`ExternalCode`", "`Memo`", "`Id`"],
+            ["`ExternalCode`", "`Memo`"],
+            ["`Id`"],
+            static name => $"`{name}`");
+
+        Assert.Equal(
+            "AS `fs`(`ExternalCode`, `Memo`, `Id`) ON DUPLICATE KEY UPDATE " +
+            "`ExternalCode` = IF(`Id` = `fs`.`Id`, `fs`.`ExternalCode`, `ExternalCode`), " +
+            "`Memo` = IF(`Id` = `fs`.`Id`, `fs`.`Memo`, `Memo`)",
+            Provider.Bulk!.UpsertClause(columns));
+    }
+
+    [Fact]
+    public void An_empty_settable_list_still_emits_a_complete_no_op_update_clause()
+    {
+        // 两条公开链目前拒绝只有主键的实体；策略口自身也不能吐出残缺的 ON DUPLICATE KEY UPDATE。
+        var columns = new UpsertColumns(["`Id`"], [], ["`Id`"], static name => $"`{name}`");
+
+        Assert.Equal("AS `fs`(`Id`) ON DUPLICATE KEY UPDATE `Id` = `Id`", Provider.Bulk!.UpsertClause(columns));
+    }
+
+    [Fact]
     public void The_bulk_budget_is_a_protocol_number_and_its_cost_is_visible_in_the_chunk_count()
     {
         // 与第三家相反的选择：那一族交回 null（库侧与驱动侧各有一个上限，没有活库能告诉哪一个先生效），

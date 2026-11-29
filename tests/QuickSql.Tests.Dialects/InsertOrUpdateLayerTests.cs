@@ -167,7 +167,7 @@ public sealed class InsertOrUpdateLayerTests
     }
 
     [Fact]
-    public void The_MySQL_family_tail_is_the_row_alias_shape()
+    public void The_MySQL_family_tail_guards_every_assignment_with_the_primary_key()
     {
         var text = MySql.Orm().InsertOrUpdate<Order>().SetSource(rows(2)).ToSql();
 
@@ -178,10 +178,18 @@ public sealed class InsertOrUpdateLayerTests
 
         // 行别名那一形（8.0.19+）而不是 VALUES(col)：与 BulkWriteLayerTests 那颗同源。
         Checks.Has("AS `fs`(", text);
-        Checks.Has(") ON DUPLICATE KEY UPDATE ", text);
-        Checks.Has("`CustomerName` = `fs`.`CustomerName`", text);
+
+        // MySQL 会为任意唯一键进重复分支；七列都只在主键一致时取源值，否则原值赋回。
+        // 非主键唯一键冲突因此不会覆盖已有行，同时仍是一句多值 INSERT。
+        var settable = new[] { "CustomerName", "CustomerId", "Amount", "State", "CreatedAt", "PaidAt", "Note" };
+        var assignments = string.Join(", ", settable.Select(static column =>
+            $"`{column}` = IF(`Id` = `fs`.`Id`, `fs`.`{column}`, `{column}`)"));
+
+        Checks.Has("ON DUPLICATE KEY UPDATE " + assignments, text);
+        Assert.Equal(7, Checks.Occurrences(text, " = IF("));
         Checks.Absent("= VALUES(", text);
-        Checks.Absent("`Id` = `fs`", text);
+        Checks.Absent("`CustomerName` = `fs`.", text);
+        Checks.Absent("UPDATE `Id` =", text);
     }
 
     // ── 发射段那条计划：块宽、参数编号、0 行、null 实体 ─────────────────

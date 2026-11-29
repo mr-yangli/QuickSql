@@ -144,3 +144,32 @@ public class Parcel
 
     public int CrateId { get; set; }
 }
+
+[Table("QuickSqlIncludeReferenceRoot")]
+public class IncludeReferenceRoot
+{
+    public int Id { get; set; }
+
+    public List<IncludeReferenceChild>? Children { get; set; }
+}
+
+[Table("QuickSqlIncludeReferenceChild")]
+public class IncludeReferenceChild
+{
+    public int Id { get; set; }
+
+    public int IncludeReferenceRootId { get; set; }
+
+    public int TargetId { get; set; }
+
+    public IncludeReferenceTarget? Target { get; set; }
+}
+
+[Table("QuickSqlIncludeReferenceTarget")]
+public class IncludeReferenceTarget
+{
+    public int Id { get; set; }
+
+    [QuickColumn(Length = 32)]
+    public string? Label { get; set; }
+}

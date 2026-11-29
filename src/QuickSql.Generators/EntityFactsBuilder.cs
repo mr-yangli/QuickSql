@@ -71,6 +71,18 @@ static class EntityFactsBuilder
         if (entity.IsGenericType || entity.IsUnboundGenericType)
             return Blocked(outcome, at, "泛型实体");
 
+        // G1 的 New/FromRow 都写 `new T()`：抽象类即使有公共无参构造也不能实例化，
+        // 不能把它当成普通的「不走 G1」放过去，否则产出的源码必然编译失败。
+        // 静态类没有实例构造器，仍由下面既有的 QuickSql003 门槛拒绝，不扩大这条诊断的形状。
+        if (entity.IsAbstract && !entity.IsStatic)
+        {
+            outcome.Diagnostics.Add(Diagnostic.Create(QuickSqlDiagnostics.AbstractMappedEntity, at,
+                $"实体 {entity.Name} 是抽象类，G1 生成的 `new T()` 无法实例化抽象类型；"
+                + "请移除 [Table] 或改为具体实体。"));
+
+            return outcome;
+        }
+
         if (entity.BaseType is { SpecialType: not SpecialType.System_Object })
             return Blocked(outcome, at, "有基类：继承来的属性列序与反射侧的 MetadataToken 序对不齐");
 

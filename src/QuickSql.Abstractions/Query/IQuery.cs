@@ -235,6 +235,11 @@ public interface IQuery<T> : IAsyncEnumerable<T>
     /// FromPrimary。</summary>
     IQuery<T> FromReplica();
 
+    /// <summary>
+    /// Cache this query's result through <see cref="Aop.QuickSqlAop.Cache"/>. The caller key is a namespace:
+    /// the effective SQL, parameter values, loading shape, provider, data source and result type also form the cache key.
+    /// Tracking queries bypass the result cache. Cache hits return a new list container; entity/DTO object graphs remain shared and must be treated as read-only.
+    /// </summary>
     IQuery<T> WithCache(string cacheKey, TimeSpan ttl);
 
     IQuery<T> Distinct();
@@ -258,13 +263,8 @@ public interface IQuery<T> : IAsyncEnumerable<T>
 
     Task<List<T>> ToListAsync(CancellationToken ct = default);
 
-    /// <summary>ToListAsync 的数组形态：同一颗咽喉——同一条模型、同一句 SQL、
-    /// 同一处跟踪与缓存落点、同样只发一条语句，换的只是交回来的 CLR 形状。它不省一趟、反而多一次
-    /// 整段拷贝：物化那一路落的本来就是 List，缓存里存的也是那一只，要"少一次拷贝"的是 ToListAsync；
-    /// 这一颗值的是交出去之后改不动——长度定死，而且拿到的不是缓存里那一只，
-    /// 调用方 Add/Clear 不会顺着改到下一次命中交回来的结果。
-    /// 同步孪生口是 ToArray。
-    /// 只落在单表链这一档：联表链上那几颗带投影的物化没有对应物，要数组就 Select 回到单表链再调这一颗。</summary>
+    /// <summary>ToListAsync 的数组形态：同一颗 Rows，只在末尾多一次整段拷贝。缓存命中时 Rows 已返回独立列表，
+    /// 因而调用方拿到的数组与缓存容器没有列表结构上的共享；元素对象仍按 WithCache 的只读契约处理。</summary>
     Task<T[]> ToArrayAsync(CancellationToken ct = default);
 
     Task<T?> FirstOrDefaultAsync(CancellationToken ct = default);

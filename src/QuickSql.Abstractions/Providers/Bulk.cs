@@ -97,6 +97,8 @@ public interface IBulkCopyChannel
 /// Settable 是冲突那一支要改写的列（已按整行更新的同一把尺排除主键、库里给值的列与并发列）；
 /// Keys 是定位与冲突判定的主键列、顺序同契约（复合键在这里装得下：ON CONFLICT (a, b) 是一句合法文本，
 /// 与"IN 装不下元组"是两件事）；ValueOrder = Settable 加 Keys，与内核拼出的 INSERT 列清单逐位相同。
+/// 实现只允许全部主键与源行一致时覆盖 Settable；MySQL 的重复分支还会响应非主键唯一键，
+/// 但那种冲突必须把已有列原值赋回，不能按主键更新处理。Settable 可以为空，句尾不得因此残缺。
 /// 取号只有内核这一扇门（ISqlDialect.EmitIdentifier），provider 既不猜引号也不猜大小写折叠；
 /// Identifier 把一颗裸标识符换成这一家的取号形态，provider 自己点名的名字（如 MySQL 给行别名起的 fs）
 /// 必须从这里过——手拼引号就等于在 IdentifierPolicy 之外多出第二个口径。</summary>

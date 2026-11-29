@@ -13,6 +13,7 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using QuickSql.Sql.Ast;
 
@@ -401,8 +402,9 @@ sealed partial class QueryEngine
         IReadOnlyList<Type> ignored = _ignoredFilters is { } existing ? [.. existing, key] : [key];
 
         Orm.Filters.AssertIgnorable(Model.Tables, ignored);
+        Orm.Filters.AssertIgnorableMany(Model.IncludeManys, ignored);
 
-        return new QueryEngine(Orm, Model, _tracker, ignored, _grouping, _navigation, _gate);
+        return new QueryEngine(Orm, Model, _tracker, ignored, _grouping, _navigation, _gate, Schemas);
     }
 
     public QueryEngine Cache(string cacheKey, TimeSpan ttl) => Derive(Model with { CacheKey = cacheKey, CacheTtl = ttl });
@@ -998,6 +1000,7 @@ sealed partial class QueryEngine
         if (_ignoredFilters is { } ignored)
         {
             Orm.Filters.AssertIgnorable(Model.Tables, ignored);
+            Orm.Filters.AssertIgnorableMany(Model.IncludeManys, ignored);
 
             return Orm.Filters.Apply(Model, ignored);
         }
@@ -1108,9 +1111,8 @@ sealed partial class QueryEngine
         }
     }
 
-    /// <summary>ListAsync 的数组形态：同一条 Rows，只在末尾多一次整段拷贝。拷贝落在这一层而不是链式对象上，
-    /// 为的是"交出去的那一只不是缓存里那一只"这件事全仓只有一处说法
-    /// （缓存那格存的是 List 本身，所以命中时列表口交出去的就是它）。</summary>
+    /// <summary>ListAsync 的数组形态：共用 Rows 的缓存与执行路径，只在末尾拷贝一次。
+    /// Rows 在缓存命中时返回独立列表，因此数组不会与缓存容器共享结构。</summary>
     [RequiresUnreferencedCode("转调 Rows（物化分派/导航缝合）与 Effective（过滤器）。")]
     [RequiresDynamicCode("转调 Rows：DTO 装配与集合导航缝合可能产生动态代码。")]
     public async Task<TResult[]> ArrayAsync<TResult>(CancellationToken ct)
@@ -1153,11 +1155,19 @@ sealed partial class QueryEngine
     {
         Detect(model);
 
-        if (Cached<TResult>(model) is { } hit)
+        var sql = Build(model, out _);
+        var callerKey = model.CacheKey is { Length: > 0 } ? model.CacheKey : null;
+        var cacheable = _tracker is null && callerKey is not null && Orm.Aop.Cache is not null;
+        var loadingFilters = cacheable && (model.Includes.Count > 0 || model.IncludeManys.Count > 0)
+            ? new LoadingFilters(Orm, _ignoredFilters)
+            : null;
+        var cacheKey = cacheable && callerKey is not null ? CacheKey<TResult>(model, sql, loadingFilters, callerKey) : null;
+
+        if (cacheKey is not null && Cached<TResult>(cacheKey) is { } hit)
         {
             Track(model, hit);
 
-            return hit;
+            return [.. hit];
         }
 
         List<TResult> rows;
@@ -1168,14 +1178,14 @@ sealed partial class QueryEngine
             throw new QuickSqlException("AsSplitQuery() 与 IncludeMany 不接在同一句链上（组合期护栏应已拦下，这一格是执行期兜底）。");
 
         if (model.SplitQuery && model.Includes.Count > 0 && model.Plan is EntityProjection)
-            rows = await ListWithSplitIncludesAsync<TResult>(model, ct).ConfigureAwait(false);
+            rows = await ListWithSplitIncludesAsync<TResult>(model, sql, loadingFilters, ct).ConfigureAwait(false);
         else if (model.IncludeManys.Count > 0 && model.Plan is EntityProjection)
-            rows = await ListWithIncludeManyAsync<TResult>(model, ct).ConfigureAwait(false);
+            rows = await ListWithIncludeManyAsync<TResult>(model, sql, loadingFilters, ct).ConfigureAwait(false);
         else
-            rows = await Orm.Ado.QueryAsync(Build(model, out _), Reader<TResult>(model), Tag("select"), model.Limit, ct).ConfigureAwait(false);
+            rows = await Orm.Ado.QueryAsync(sql, Reader<TResult>(model), Tag("select"), model.Limit, ct).ConfigureAwait(false);
 
         Track(model, rows);
-        Store(model, rows);
+        Store(cacheKey, rows);
 
         return rows;
     }
@@ -1186,10 +1196,11 @@ sealed partial class QueryEngine
     /// 挂了 ThenInclude 就在这一层的子实体上另发一条拆分加载：根一条、每一层各一条、每一层旁边每根引用导航再一条。</summary>
     [RequiresUnreferencedCode("IncludeMany 的集合缝合 G1 生成委托优先（零反射），无生成委托时退回 MemberAccessors（按名定位集合属性）；键读已迁列序读口。")]
     [RequiresDynamicCode("IncludeMany 的集合委托 G1 生成 lambda 零动态代码，退路走 MemberAccessors 的 MakeGeneric；键读零动态代码。")]
-    async Task<List<TResult>> ListWithIncludeManyAsync<TResult>(QueryModel model, CancellationToken ct)
+    async Task<List<TResult>> ListWithIncludeManyAsync<TResult>(
+        QueryModel model, DialectSql sql, LoadingFilters? loadingFilters, CancellationToken ct)
     {
         var parents = await Orm.Ado.QueryAsync(
-            Build(model, out _), Reader<TResult>(model), Tag("select"), model.Limit, ct).ConfigureAwait(false);
+            sql, Reader<TResult>(model), Tag("select"), model.Limit, ct).ConfigureAwait(false);
 
         if (parents.Count == 0)
             return parents;
@@ -1204,7 +1215,7 @@ sealed partial class QueryEngine
             foreach (var p in parents)
                 parentObjects.Add(p!);
 
-            await LoadChainAsync(parentObjects, parentContract, includeMany, ct).ConfigureAwait(false);
+            await LoadChainAsync(parentObjects, parentContract, includeMany, loadingFilters, ct).ConfigureAwait(false);
         }
 
         return parents;
@@ -1214,9 +1225,10 @@ sealed partial class QueryEngine
     /// 可当 IN 值的键，而这一档不发空 IN（旁边那一档引用导航同理，它收的也是这一批子实体）。</summary>
     [RequiresUnreferencedCode("IncludeMany 的集合缝合 G1 生成委托优先（零反射），无生成委托时退回 MemberAccessors（按名定位集合属性）；键读已迁列序读口。")]
     [RequiresDynamicCode("IncludeMany 的集合委托 G1 生成 lambda 零动态代码，退路走 MemberAccessors 的 MakeGeneric；键读零动态代码。")]
-    async Task LoadChainAsync(List<object> parents, EntityContract parentContract, IncludeManyNode node, CancellationToken ct)
+    async Task LoadChainAsync(List<object> parents, EntityContract parentContract, IncludeManyNode node,
+        LoadingFilters? loadingFilters, CancellationToken ct)
     {
-        var children = await LoadChildrenAsync(parents, parentContract, node, ct).ConfigureAwait(false);
+        var children = await LoadChildrenAsync(parents, parentContract, node, loadingFilters, ct).ConfigureAwait(false);
 
         if (children.Count == 0)
             return;
@@ -1225,17 +1237,17 @@ sealed partial class QueryEngine
 
         // 旁边那一档：这一批子实体各自手里的引用导航。父端就是刚缝出来的这一批，所以直接把拆分加载器递过去。
         if (node.References.Count > 0)
-            await LoadSplitIncludeNodesAsync(children, childContract, node.References, ct).ConfigureAwait(false);
+            await LoadSplitIncludeNodesAsync(children, childContract, node.References, loadingFilters, ct).ConfigureAwait(false);
 
         foreach (var child in node.Children)
-            await LoadChainAsync(children, childContract, child, ct).ConfigureAwait(false);
+            await LoadChainAsync(children, childContract, child, loadingFilters, ct).ConfigureAwait(false);
     }
 
     [RequiresUnreferencedCode("IncludeMany 的集合缝合 G1 生成委托优先（零反射），无生成委托时退回 MemberAccessors（按名定位集合属性）；键读已迁列序读口。")]
     [RequiresDynamicCode("IncludeMany 的集合委托 G1 生成 lambda 零动态代码，退路走 MemberAccessors 的 MakeGeneric；键读零动态代码。")]
     async Task<List<object>> LoadChildrenAsync(
         List<object> parents, EntityContract parentContract,
-        IncludeManyNode node, CancellationToken ct)
+        IncludeManyNode node, LoadingFilters? loadingFilters, CancellationToken ct)
     {
         var childContract = Orm.Schemas.Contract(node.ChildType);
         var childRead = Orm.Schemas.ReadDelegate(node.ChildType);
@@ -1279,7 +1291,8 @@ sealed partial class QueryEngine
         var children = await QueryInBatchesAsync(
             parentKeyValues, fkColumns, childTable, childContract,
             Materializer.EntityRows<object>(childRead, childContract),
-            ordering, Tag("include-many"), ct).ConfigureAwait(false);
+            ordering, Tag("include-many"), ct,
+            loadingFilters?.PredicateFor(node.ChildType) ?? Orm.Filters.PredicateFor(childTable, _ignoredFilters)).ConfigureAwait(false);
 
         var childKeyReads = ColumnReaders.ForColumns(Schemas ?? Orm.Schemas, childContract, node.ChildFkColumnNames);
         var nav = MemberAccessors.BindCollection(
@@ -1325,10 +1338,11 @@ sealed partial class QueryEngine
     /// 嵌套的 ThenInclude 递归处理：子实体加载完后继续为它的子节点发查询。</summary>
     [RequiresUnreferencedCode("拆查的导航写口在 G1 无生成委托时退回 MemberAccessors；键读已迁列序读口。")]
     [RequiresDynamicCode("拆查写口退路的委托是编译出来的；G1 生成委托与键读零动态代码。")]
-    async Task<List<TResult>> ListWithSplitIncludesAsync<TResult>(QueryModel model, CancellationToken ct)
+    async Task<List<TResult>> ListWithSplitIncludesAsync<TResult>(
+        QueryModel model, DialectSql sql, LoadingFilters? loadingFilters, CancellationToken ct)
     {
         var roots = await Orm.Ado.QueryAsync(
-            Build(model, out _), Reader<TResult>(model), Tag("select"), model.Limit, ct).ConfigureAwait(false);
+            sql, Reader<TResult>(model), Tag("select"), model.Limit, ct).ConfigureAwait(false);
 
         if (roots.Count == 0)
             return roots;
@@ -1340,7 +1354,7 @@ sealed partial class QueryEngine
         foreach (var r in roots)
             rootObjects.Add(r!);
 
-        await LoadSplitIncludeNodesAsync(rootObjects, rootContract, model.Includes, ct).ConfigureAwait(false);
+        await LoadSplitIncludeNodesAsync(rootObjects, rootContract, model.Includes, loadingFilters, ct).ConfigureAwait(false);
 
         return roots;
     }
@@ -1351,7 +1365,7 @@ sealed partial class QueryEngine
     [RequiresDynamicCode("拆分 Include 写口退路的委托是编译出来的；G1 生成委托与键读零动态代码。")]
     async Task LoadSplitIncludeNodesAsync(
         List<object> parents, EntityContract parentContract,
-        IReadOnlyList<IncludeNode> includes, CancellationToken ct)
+        IReadOnlyList<IncludeNode> includes, LoadingFilters? loadingFilters, CancellationToken ct)
     {
         foreach (var node in includes)
         {
@@ -1395,7 +1409,8 @@ sealed partial class QueryEngine
             var children = await QueryInBatchesAsync(
                 [.. fkValues], childPkColumns, childTable, childContract,
                 Materializer.EntityRows<object>(childRead, childContract),
-                [], Tag("split-include"), ct).ConfigureAwait(false);
+                [], Tag("split-include"), ct,
+                loadingFilters?.PredicateFor(childContract.ClrType) ?? Orm.Filters.PredicateFor(childTable, _ignoredFilters)).ConfigureAwait(false);
 
             // 先登记再缝：TrackAll 就地写回"会话里的那一只"，于是导航上挂的、往下递归加载的都是那一只。
             // 这一档配的是子端主键对父端外键，登记恒安全；IncludeMany 那一档配的是外键——会话里改过外键
@@ -1423,7 +1438,7 @@ sealed partial class QueryEngine
                 foreach (var c in children)
                     childObjects.Add(c);
 
-                await LoadSplitIncludeNodesAsync(childObjects, childContract, node.Children, ct).ConfigureAwait(false);
+                await LoadSplitIncludeNodesAsync(childObjects, childContract, node.Children, loadingFilters, ct).ConfigureAwait(false);
             }
         }
     }
@@ -1432,8 +1447,8 @@ sealed partial class QueryEngine
     /// IN 的值按 provider 的参数预算分块（公式与 Insert 链共用 StatementEmitter.RowsPerStatement，没声明预算的走同一颗保守值），
     /// 每块一条子 SELECT，结果按块序串接；复合键发逐行等值的 OR 链（(fk1=@0 AND fk2=@1) OR …），不发"每列各一个 IN"——
     /// 那是值的叉积，缝合会静默配错行。行读取器在循环外只建一份，跨块复用；空键集一条语句都不发。
-    /// extraPredicate 是树形闭包递进来的"每一句都要过"的那一份谓词（链上 Where 与全局过滤器折叠后的整段）：
-    /// 既有四处调用一律不递，句子与本参数存在之前逐字节同形。</summary>
+    /// extraPredicate 只装子表自己的全局过滤器：根表 Where 的列在子查询里不存在，不能原样递过来。
+    /// IncludeMany 与 Split Include 都在每次加载时按子表别名重新翻译，保证闭包租户值与主查询同次求值。</summary>
     internal async Task<List<object>> QueryInBatchesAsync(
         IReadOnlyList<object> keyValues,
         IReadOnlyList<ColumnContract> inColumns,
@@ -1975,28 +1990,189 @@ sealed partial class QueryEngine
 
     ExecutionTag Tag(string operation) => new(operation, _tables, _cluster, Model.Role);
 
-    /// <summary>缓存只在 WithCache 与 ICacheAdapter 同时就位时生效。宿主没装缓存适配器时
-    /// 这一层就是没有缓存——结果集不受影响，不是降级，不需要留痕。</summary>
-    List<TResult>? Cached<TResult>(QueryModel model)
-    {
-        if (model.CacheKey is not { Length: > 0 } key || Orm.Aop.Cache is not { } cache)
-            return null;
+    sealed record LoadingFilter(SqlExpression? Predicate, DialectSql? Sql);
 
-        return cache.TryGet<List<TResult>>(CacheKey(model, key), out var hit) ? hit : null;
+    sealed class LoadingFilters(QuickSqlOrm orm, IReadOnlyList<Type>? ignored)
+    {
+        readonly Dictionary<Type, LoadingFilter> _filters = [];
+
+        [RequiresUnreferencedCode("子表谓词翻译读取闭包常量。")]
+        LoadingFilter For(Type type)
+        {
+            if (_filters.TryGetValue(type, out var cached))
+                return cached;
+
+            var table = orm.NewTableRef(type, 0);
+            var predicate = orm.Filters.PredicateFor(table, ignored);
+            DialectSql? sql = null;
+
+            if (predicate is not null)
+            {
+                var ast = new SelectStatement
+                {
+                    Columns = [new Projection(new InlineLiteral("1"), null)],
+                    From = new SourceTable(table),
+                    Where = predicate,
+                };
+                var dialect = orm.Provider.Dialect;
+                var writer = new SqlWriter(new(128), dialect.ParameterPrefix);
+                dialect.Emit(in ast, writer);
+                sql = new DialectSql(writer.ToSqlString(), writer.Parameters);
+            }
+
+            var filter = new LoadingFilter(predicate, sql);
+            _filters.Add(type, filter);
+
+            return filter;
+        }
+
+        [RequiresUnreferencedCode("子表谓词翻译读取闭包常量。")]
+        internal SqlExpression? PredicateFor(Type type) => For(type).Predicate;
+
+        [RequiresUnreferencedCode("子表谓词翻译读取闭包常量。")]
+        internal DialectSql? SqlFor(Type type) => For(type).Sql;
     }
 
-    void Store<TResult>(QueryModel model, List<TResult> rows)
+    /// <summary>结果缓存只在 WithCache 与 ICacheAdapter 同时就位、且查询不跟踪时生效。
+    /// 键由最终 SQL、参数值、执行形状、Provider、数据源与结果类型共同生成，调用方字符串只作为命名空间。</summary>
+    List<TResult>? Cached<TResult>(string key)
+        => Orm.Aop.Cache?.TryGet<List<TResult>>(key, out var hit) == true ? hit : null;
+
+    void Store<TResult>(string? key, List<TResult> rows)
     {
-        if (model.CacheKey is { Length: > 0 } key && model.CacheTtl is { } ttl && Orm.Aop.Cache is { } cache)
-            cache.Set(CacheKey(model, key), rows, ttl);
+        if (key is null || Model.CacheTtl is not { } ttl || Orm.Aop.Cache is not { } cache)
+            return;
+
+        cache.Set(key, new List<TResult>(rows), ttl);
     }
 
-    /// <summary>缓存条目的完整键 = 用户给的键 + 执行位。Offset/Limit 是执行口在派生模型上叠的
-    /// （ToPagedAsync 的页位、CappedAsync/First 的帽位），CacheKey 原样带过来，不带进键的话
-    /// 第 2 页会命中第 1 页的结果、First 会命中全量的结果——翻页静默返回旧数据，是最难查的那一类。
-    /// 链上自己的 Skip/Take 同样落在这两格：同一条链对同一个键位次一致，键也一致。</summary>
-    static string CacheKey(QueryModel model, string key)
-        => model.Offset is null && model.Limit is null ? key : $"{key}|o{model.Offset}|l{model.Limit}";
+    [RequiresUnreferencedCode("缓存键纳入独立子查询的全局过滤器。")]
+    string CacheKey<TResult>(QueryModel model, DialectSql sql, LoadingFilters? loadingFilters, string key)
+    {
+        var builder = new StringBuilder(512);
+        AppendCachePart(builder, key);
+        AppendCachePart(builder, "v4");
+        AppendCachePart(builder, typeof(TResult).AssemblyQualifiedName);
+        AppendCachePart(builder, model.StableKey);
+        AppendCachePart(builder, model.SplitQuery ? "split" : "single");
+        AppendCachePart(builder, model.Role.ToString());
+        AppendCacheSql(builder, sql);
+
+        foreach (var include in model.Includes)
+            AppendIncludeShape(builder, include, loadingFilters!);
+
+        foreach (var include in model.IncludeManys)
+            AppendIncludeManyShape(builder, include, loadingFilters!);
+
+        AppendCachePart(builder, Orm.Provider.Kind.ToString());
+        var cluster = DataSourceRouting.ClusterOf(model.Root.Table);
+        AppendCachePart(builder, cluster);
+
+        foreach (var connectionString in Orm.Sources.ConnectionStrings(cluster))
+            AppendCachePart(builder, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(connectionString))));
+
+        return "quicksql:v4:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
+    }
+
+    static void AppendCacheSql(StringBuilder builder, DialectSql sql)
+    {
+        AppendCachePart(builder, sql.Text);
+
+        foreach (var parameter in sql.Parameters)
+        {
+            AppendCachePart(builder, parameter.Name);
+            AppendCachePart(builder, parameter.Value?.GetType().AssemblyQualifiedName);
+            AppendCachePart(builder, KeyText.Of(parameter.Value));
+            AppendCachePart(builder, parameter.DbType.ToString());
+            AppendCachePart(builder, parameter.Size.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            AppendCachePart(builder, parameter.DriverName);
+        }
+    }
+
+    [RequiresUnreferencedCode("缓存键纳入独立子查询的全局过滤器。")]
+    static void AppendIncludeShape(StringBuilder builder, IncludeNode include, LoadingFilters loadingFilters)
+    {
+        AppendCachePart(builder, include.NavigationMemberName);
+        AppendCachePart(builder, include.Relationship.TargetType.AssemblyQualifiedName);
+        builder.Append(include.Relationship.ColumnNames.Count).Append(':');
+
+        foreach (var column in include.Relationship.ColumnNames)
+            AppendCachePart(builder, column);
+
+        AppendEntityShape(builder, include.TargetTable);
+        builder.Append(include.Children.Count).Append(';');
+        AppendLoadingFilter(builder, loadingFilters, include.TargetTable.Contract?.ClrType);
+
+        foreach (var child in include.Children)
+            AppendIncludeShape(builder, child, loadingFilters);
+    }
+
+    [RequiresUnreferencedCode("缓存键纳入独立子查询的全局过滤器。")]
+    void AppendIncludeManyShape(StringBuilder builder, IncludeManyNode include, LoadingFilters loadingFilters)
+    {
+        AppendCachePart(builder, include.NavigationMemberName);
+        AppendCachePart(builder, include.ChildType.AssemblyQualifiedName);
+        AppendEntityShape(builder, Orm.NewTableRef(include.ChildType, 0));
+        builder.Append(include.ChildFkColumnNames.Count).Append(':');
+        AppendLoadingFilter(builder, loadingFilters, include.ChildType);
+
+        foreach (var column in include.ChildFkColumnNames)
+            AppendCachePart(builder, column);
+
+        foreach (var ordering in include.Orderings)
+        {
+            AppendCachePart(builder, ordering.Column.ColumnName);
+            builder.Append(ordering.Descending ? '1' : '0').Append(';');
+        }
+
+        builder.Append(include.Children.Count).Append(':').Append(include.References.Count).Append(';');
+
+        foreach (var child in include.Children)
+            AppendIncludeManyShape(builder, child, loadingFilters);
+
+        foreach (var reference in include.References)
+            AppendIncludeShape(builder, reference, loadingFilters);
+    }
+
+    static void AppendEntityShape(StringBuilder builder, TableRef table)
+    {
+        AppendCachePart(builder, table.Table.Schema);
+        AppendCachePart(builder, table.Table.Name);
+        AppendCachePart(builder, DataSourceRouting.ClusterOf(table.Table));
+        AppendCachePart(builder, table.Contract?.ClrType.AssemblyQualifiedName);
+
+        if (table.Contract is not { } contract)
+        {
+            AppendCachePart(builder, null);
+            return;
+        }
+
+        builder.Append(contract.Columns.Length).Append(';');
+
+        foreach (var column in contract.Columns)
+        {
+            AppendCachePart(builder, column.MemberName);
+            AppendCachePart(builder, column.ColumnName);
+            AppendCachePart(builder, column.ClrType.AssemblyQualifiedName);
+            builder.Append(column.IsPrimary ? '1' : '0')
+                .Append(column.IsIdentity ? '1' : '0')
+                .Append(';');
+        }
+    }
+
+    [RequiresUnreferencedCode("缓存键纳入独立子查询的全局过滤器。")]
+    static void AppendLoadingFilter(StringBuilder builder, LoadingFilters loadingFilters, Type? type)
+    {
+        if (type is not null && loadingFilters.SqlFor(type) is { } sql)
+            AppendCacheSql(builder, sql);
+        else
+            AppendCachePart(builder, null);
+    }
+
+    static void AppendCachePart(StringBuilder builder, string? value)
+    {
+        builder.Append(value?.Length ?? 0).Append(':').Append(value).Append(';');
+    }
 }
 
 /// <summary>算子的稳定标识：链式方法与 Queryable.* 调用都归到这里，所以两侧不可能各写一套语义。</summary>

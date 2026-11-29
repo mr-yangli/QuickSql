@@ -119,6 +119,27 @@ public sealed class GeneratorDiagnosticTests
         Assert.Empty(run.Errors);
     }
 
+    // ---------- QuickSql006：抽象实体不可实例化 ----------
+
+    [Fact]
+    public void An_abstract_entity_with_a_public_parameterless_constructor_reds_and_emits_no_source()
+    {
+        var run = CompileTimeProbe.Probe(AbstractEntitySource);
+
+        var error = Assert.Single(run.Errors);
+
+        Assert.Equal("QuickSql006", error.Id);
+        Assert.Equal(DiagnosticSeverity.Error, error.Severity);
+        Assert.Contains("抽象类", error.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("`new T()`", error.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("class AbstractEntity", CompileTimeProbe.TextAt(error), StringComparison.Ordinal);
+
+        // 这不是可退回 G2 的提示级形状：错误之外不能再产出实体事实或共用 lookup，
+        // 否则被诊断挡住的仍是一份包含 `new AbstractEntity()` 的无效源码。
+        Assert.DoesNotContain(run.Diagnostics, static d => d.Id == "QuickSql003");
+        Assert.Empty(run.AddedSources);
+    }
+
     // ---------- 反虚证 ----------
 
     [Fact]
@@ -139,6 +160,7 @@ public sealed class GeneratorDiagnosticTests
     [InlineData(IndexOnUnmappedMemberSource)]
     [InlineData(BadForeignKeySource)]
     [InlineData(DerivedEntitySource)]
+    [InlineData(AbstractEntitySource)]
     [InlineData(CleanEntitySource)]
     public void Every_negative_sample_is_valid_c_sharp_before_the_generator_is_queried(string source)
     {
@@ -151,10 +173,11 @@ public sealed class GeneratorDiagnosticTests
     // 量具本体在 CompileTimeProbe（与 XmlDocCommentTests 共用一份 TPA 引用装配）。
 
 
-    // ---------- 五份源文本：与运行期那五个真类型一一对应 ----------
+    // ---------- 源文本：前五份与运行期那五个真类型一一对应 ----------
     //
     // 类名必须与真类型相同（消息里带名字，「两侧字符串相等」靠这个成立），所以全部放进
     // CompileTimeSamples 命名空间 —— 简单名相同而全名不同，不会与本项目那几个真类型撞。
+    // AbstractEntity 没有运行期真类型：它是不可实例化的形状，只验编译期诊断与零产出。
 
     const string ConflictingLengthsSource = CompileTimeProbe.Header + """
         [Table("ConflictingLengths")]
@@ -198,6 +221,16 @@ public sealed class GeneratorDiagnosticTests
         public class ShipmentLine : ShipmentLineBase
         {
             public string? Carrier { get; set; }
+        }
+        """;
+
+    const string AbstractEntitySource = CompileTimeProbe.Header + """
+        [Table("QuickSqlAbstractEntity")]
+        public abstract class AbstractEntity
+        {
+            public AbstractEntity() { }
+
+            public int Id { get; set; }
         }
         """;
 

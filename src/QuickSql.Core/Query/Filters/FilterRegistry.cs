@@ -93,10 +93,27 @@ public sealed class FilterRegistry
     [RequiresUnreferencedCode("谓词翻译走闭包常量求值。")]
     internal SqlExpression ApplyTo(TableRef table, SqlExpression where)
     {
-        var current = where;
+        var predicate = PredicateFor(table);
+
+        return predicate is null ? where : And(where, predicate);
+    }
+
+    /// <summary>独立子查询的过滤条件。拆分加载没有 JOIN 的 ON 可折，所有命中条件都进 WHERE；
+    /// 每次执行重新翻译，不能复用主查询里可能使用另一别名的节点。</summary>
+    [RequiresUnreferencedCode("谓词翻译走闭包常量求值。")]
+    internal SqlExpression? PredicateFor(TableRef table, IReadOnlyList<Type>? ignored = null)
+    {
+        SqlExpression? current = null;
 
         foreach (var registration in For(table))
-            current = And(current, Translate(registration, table));
+        {
+            if (ignored is not null && IsIgnored(registration.Key, ignored))
+                continue;
+
+            var node = Translate(registration, table);
+
+            current = current is null ? node : And(current, node);
+        }
 
         return current;
     }
@@ -261,6 +278,40 @@ public sealed class FilterRegistry
                         "说的就是这一档：能关掉的那一条不叫隔离。要跳过它只有两条路：注册时别写 mandatory，" +
                         "或者不走这条链、直接把自己的条件写全（那一句是你负责的，不是库默认帮你省的）。");
             }
+    }
+
+    /// <summary>IncludeMany 的子表不进主查询 Tables，mandatory 仍必须在出口拦住 Ignore，
+    /// 否则根查询发出后才会在独立子查询处失败，而且忽略本身已经留下了隔离缺口。</summary>
+    internal void AssertIgnorableMany(IReadOnlyList<IncludeManyNode> includes, IReadOnlyList<Type>? ignored = null)
+    {
+        if (!HasAny)
+            return;
+
+        foreach (var node in includes)
+        {
+            foreach (var registration in For(node.ChildType))
+                if (ignored is not null && IsIgnored(registration.Key, ignored) && registration.Mandatory)
+                    throw new QuickSqlException(
+                        $"IncludeMany 子实体 {node.ChildType.Name} 上有一条 mandatory 的全局过滤器（注册自 {registration.Key.Name}），" +
+                        "它不能被 IgnoreQueryFilters() 关掉。请注册为非 mandatory，或者不在这条链上加载该子实体。");
+
+            AssertIgnorableMany(node.Children, ignored);
+            AssertIgnorableReferences(node.References, ignored);
+        }
+    }
+
+    void AssertIgnorableReferences(IReadOnlyList<IncludeNode> includes, IReadOnlyList<Type>? ignored)
+    {
+        foreach (var include in includes)
+        {
+            foreach (var registration in For(include.TargetTable))
+                if (ignored is not null && IsIgnored(registration.Key, ignored) && registration.Mandatory)
+                    throw new QuickSqlException(
+                        $"IncludeMany 引用实体 {include.TargetTable.Contract?.ClrType.Name} 上有一条 mandatory 的全局过滤器（注册自 {registration.Key.Name}），" +
+                        "它不能被 IgnoreQueryFilters() 关掉。请注册为非 mandatory，或者不在这条链上加载该引用实体。");
+
+            AssertIgnorableReferences(include.Children, ignored);
+        }
     }
 
     /// <summary>这一条注册是不是被 ignored 里某一颗点名跳过的。

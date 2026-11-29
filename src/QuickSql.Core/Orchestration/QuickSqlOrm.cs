@@ -209,7 +209,15 @@ public sealed class QuickSqlOrm
     internal ExpressionTranslator Expressions
     {
         [RequiresUnreferencedCode("闭包常量求值按 MemberInfo 读字段/属性。")]
-        get => _expressions ??= new ExpressionTranslator(Provider, Schemas, TableRefFactory);
+        get
+        {
+            if (Volatile.Read(ref _expressions) is { } current)
+                return current;
+
+            var created = new ExpressionTranslator(Provider, Schemas, TableRefFactory);
+
+            return Interlocked.CompareExchange(ref _expressions, created, null) ?? created;
+        }
     }
 
     internal ProjectionTranslator Projections
@@ -331,7 +339,8 @@ public sealed class QuickSqlOrm
     }
 
     /// <summary>一句 upsert：按主键决定"没有就插、有就改"——每一行把除主键、库里给值的列与并发列以外的全部列
-    /// 写进去，主键既是插入清单的一部分、又是冲突判定的键。发射形态由这一家自己定（MySQL/PG 血统走句尾，
+    /// 写进去，主键既是插入清单的一部分、又是冲突判定的键。只有全部主键与源行一致才覆盖已有行；
+    /// MySQL 的重复分支即使由非主键唯一键触发，也不得覆盖那一行的值。发射形态由这一家自己定（MySQL/PG 血统走句尾，
     /// SqlServer/Oracle 血统/虚谷/Gbase8s 走整语句 MERGE），调用方不选。它是 UpdateRange 的 Upsert 档同一句文本的
     /// 另一扇门（同一把列尺子、同两道当场拒），独立出来只为让"我要 upsert"写在方法名上；入口零反射税。
     /// 数据走 SetSource 而不是形参，同一只链可以先 SetSource 一只再换一批。
@@ -480,6 +489,7 @@ public sealed class QuickSqlOrm
         try
         {
             await body(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
             tran.Commit();
 
             return TransactionResult.Ok();
@@ -506,6 +516,7 @@ public sealed class QuickSqlOrm
         try
         {
             var value = await body(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
             tran.Commit();
 
             return TransactionResult.Ok(value);

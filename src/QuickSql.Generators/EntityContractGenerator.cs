@@ -106,6 +106,10 @@ static class QuickSqlDiagnostics
     public static readonly DiagnosticDescriptor SkipIndexDeclarationInvalid = Define(
         "QuickSql005", "跳过索引声明不完整", DiagnosticSeverity.Error);
 
+    /// <summary>抽象类不能实例化，而 G1 的物化器写死 `new T()`；这是不可生成而非可退回的形状。</summary>
+    public static readonly DiagnosticDescriptor AbstractMappedEntity = Define(
+        "QuickSql006", "映射实体不能是抽象类", DiagnosticSeverity.Error);
+
     static DiagnosticDescriptor Define(string id, string title, DiagnosticSeverity severity)
         => new(id, title, "{0}", "QuickSql.Metadata", severity, isEnabledByDefault: true);
 }

@@ -30,7 +30,8 @@ public enum BulkWriteMethod
     /// PG 血统的 ON CONFLICT DO UPDATE）。只有 IUpdateBulk 有这一档：IDeleteBulk 点名它当场拒——
     /// "缺键就插"在删除链上没有意义。
     /// 它与 Merged 的差别不是快慢而是命中之外那一支的去向：Merged 打不中就是 0 affected，
-    /// 而这一档写进去一个新行。因此 Auto 永不取它，而点名它而这一家没接时
+    /// 而这一档写进去一个新行。已有行只有在全部主键与源行一致时才更新；MySQL 的重复分支即使由
+    /// 非主键唯一键触发，也不得覆盖那一行的值。因此 Auto 永不取它，而点名它而这一家没接时
     /// 按 FallbackPolicy 三档办——降级退到的是"整行改"那一档，语义跟着退，
     /// 那句话写进 BulkWriteReport.Reason 而不是留给现场猜。
     /// 两道当场拒：全局过滤器在场（那一句没有 WHERE 可以叠过滤器，命中范围会宽过调用方以为的），

@@ -21,6 +21,8 @@ public sealed class ConnectionSources
 
         public IReadOnlyList<string> Replicas { get; } = replicas;
 
+        public IReadOnlyList<string> ConnectionStrings { get; } = replicas.Count == 0 ? [primary] : [primary, .. replicas];
+
         /// <summary>取模的是已经用过的次数，所以第一句落在清单的第一颗：Interlocked.Increment
         /// 给的是递增之后的值，不减那一颗就悄悄变成"第一句打第二颗"。</summary>
         public int NextReplicaOrdinal() => DataSourceRouting.ReplicaOrdinal(Interlocked.Increment(ref counter) - 1, Replicas.Count);
@@ -64,6 +66,8 @@ public sealed class ConnectionSources
 
     /// <summary>这一座集群的主库串。事务、写语句与"三档强制主库"那三档都读它。</summary>
     public string PrimaryConnectionString(string cluster) => Slot(cluster).Primary;
+
+    internal IReadOnlyList<string> ConnectionStrings(string cluster) => Slot(cluster).ConnectionStrings;
 
     /// <summary>该用哪一条串：主库直接给，从库按配上的顺序轮询取一颗。没有权重、没有延迟探测。</summary>
     public string ConnectionStringFor(string cluster, ConnectionRole role)

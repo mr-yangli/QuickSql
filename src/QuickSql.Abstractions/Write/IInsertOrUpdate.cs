@@ -2,6 +2,7 @@ namespace QuickSql.Write;
 
 /// <summary>orm.InsertOrUpdate().SetSource() 的链：按主键一句决定"没有就插、有就改"——每一行把除主键、
 /// 库里给值的列与并发列以外的全部列写进去，主键既是插入清单的一部分、又是冲突判定的键。
+/// 只有全部主键与源行一致才覆盖已有行；MySQL 的重复分支即使由非主键唯一键触发，也不得覆盖那一行的值。
 /// 它是 IUpdateBulk 的 Upsert 档那份能力的一等公民入口（同一句文本、同一把列尺子），拆成独立一条链
 /// 是为了让"我要 upsert"这件事在方法名上就写出来。两种发射形态都走这一条链，调用方不选：
 /// 句尾族（ON DUPLICATE KEY UPDATE、ON CONFLICT DO UPDATE）或整语句族（MERGE INTO）由 provider 与方言

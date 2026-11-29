@@ -7,6 +7,7 @@ using QuickSql.Metadata;
 using QuickSql.Providers;
 using QuickSql.Sql;
 using QuickSql.TestInfra;
+using QuickSql.Transactions;
 using QuickSql.Values;
 using Xunit;
 
@@ -164,6 +165,43 @@ public sealed class ExecCachePathTests
             Assert.Equal(5, send.Params.Count(static p => Equals(p.Value, 999m)));
     }
 
+    [Fact]
+    public async Task A_cancelled_transaction_body_is_rolled_back_instead_of_committed()
+    {
+        var probe = new RecordingProbe();
+        using var cancellation = new CancellationTokenSource();
+
+        var result = await BuildOrm("sqlserver", probe).ExecuteInTransactionAsync(_ =>
+        {
+            cancellation.Cancel();
+            return Task.CompletedTask;
+        }, ct: cancellation.Token);
+
+        Assert.False(result.Success);
+        Assert.IsType<OperationCanceledException>(result.Exception);
+        Assert.Null(result.RollbackFailure);
+        Assert.Equal(["rollback"], probe.Transactions);
+    }
+
+    [Fact]
+    public async Task A_cancelled_generic_transaction_body_discards_its_value_and_rolls_back()
+    {
+        var probe = new RecordingProbe();
+        using var cancellation = new CancellationTokenSource();
+
+        var result = await BuildOrm("sqlserver", probe).ExecuteInTransactionAsync(_ =>
+        {
+            cancellation.Cancel();
+            return Task.FromResult(42);
+        }, ct: cancellation.Token);
+
+        Assert.False(result.Success);
+        Assert.IsType<OperationCanceledException>(result.Exception);
+        Assert.Equal(0, result.Value);
+        Assert.Null(result.RollbackFailure);
+        Assert.Equal(["rollback"], probe.Transactions);
+    }
+
     static QuickSqlOrm BuildOrm(string name, RecordingProbe probe, QuickSqlAop? aop = null)
         => new(new QuickSqlOrmOptions
         {
@@ -199,6 +237,7 @@ public sealed class ExecCachePathTests
     sealed class RecordingProbe
     {
         public List<(string Text, List<(string Name, object? Value, DbType DbType, int Size)> Params)> Sends { get; } = [];
+        public List<string> Transactions { get; } = [];
     }
 
     sealed class ProbeProvider(IDbProvider inner, RecordingProbe probe) : IDbProvider
@@ -244,16 +283,16 @@ public sealed class ExecCachePathTests
         public override void Close() => _state = ConnectionState.Closed;
         public override void Open() => _state = ConnectionState.Open;
 
-        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => new ProbeTransaction();
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => new ProbeTransaction(probe);
         protected override DbCommand CreateDbCommand() => new ProbeCommand(probe, this);
     }
 
-    sealed class ProbeTransaction : DbTransaction
+    sealed class ProbeTransaction(RecordingProbe probe) : DbTransaction
     {
         public override IsolationLevel IsolationLevel => IsolationLevel.ReadCommitted;
         protected override DbConnection? DbConnection => null;
-        public override void Commit() { }
-        public override void Rollback() { }
+        public override void Commit() => probe.Transactions.Add("commit");
+        public override void Rollback() => probe.Transactions.Add("rollback");
     }
 
     sealed class ProbeCommand(RecordingProbe probe, DbConnection? connection) : DbCommand

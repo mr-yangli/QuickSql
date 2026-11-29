@@ -28,6 +28,7 @@ public sealed class ExpressionTranslator(IDbProvider provider, IEntitySchemaRegi
     public IDbProvider Provider { get; } = provider;
     readonly IEntitySchemaRegistry _schemas = schemas;
     readonly Func<Type, int, TableRef> _newTableRef = newTableRef;
+    // 所有翻译共用发号器；++ 不是原子操作，并发编译时会把同一别名发给两句不同的子查询。
     int _subqueryIndex = 1000;
 
     /// <summary>谓词位：bool 列要补成 [flag] = 1，SQL Server 不接受裸 bit 列作条件。</summary>
@@ -845,7 +846,7 @@ public sealed class ExpressionTranslator(IDbProvider provider, IEntitySchemaRegi
         if (parentKeys.Length == 0 || fkColumnNames.Count != parentKeys.Length)
             return false;
 
-        var childTable = _newTableRef(childType, _subqueryIndex++);
+        var childTable = _newTableRef(childType, Interlocked.Increment(ref _subqueryIndex) - 1);
 
         SqlExpression? correlation = null;
 
@@ -1015,7 +1016,7 @@ public sealed class ExpressionTranslator(IDbProvider provider, IEntitySchemaRegi
         CollectTableRefs(stmt, map);
         foreach (var kv in map.Keys)
         {
-            var idx = _subqueryIndex++;
+            var idx = Interlocked.Increment(ref _subqueryIndex) - 1;
             map[kv] = new TableRef(idx, QuickSqlOrm.AliasAt(idx), kv.Table, kv.Contract);
         }
         return RemapStatement(stmt, map);
