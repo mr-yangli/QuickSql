@@ -1232,7 +1232,7 @@ public sealed class SqliteDialectTests
         Assert.Equal(150, bulk.ParameterBudget);
         Assert.Equal(100, bulk.InListParameterBudget);
         Assert.False(bulk.SupportsMergedStatements);
-        Assert.Null(bulk.UpsertClause(new UpsertColumns(["A"], ["A"], ["A"], static id => id)));
+        Assert.Null(bulk.UpsertClause(new UpsertColumns(["A"], ["A"], ["A"], "T", static id => id)));
 
         var plan = orm().InsertRange(Enumerable.Range(1, 600).Select(static n => row(n)).ToArray()).Explain();
 

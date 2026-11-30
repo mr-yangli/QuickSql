@@ -193,8 +193,9 @@ public sealed class QuickSqlOrm
     public int? DefaultStringLength { get; }
 
     /// <summary>全局过滤器（软删 / 多租户）。一个 orm 实例一份，注册在启动期做完，
-    /// 之后读路径与 Update / Delete 两条链都会带上它。它与 Aop 的分工：CudBuilding 是"整句文本改写的地方"，
-    /// 这一份是"谓词从哪儿来"。今天它管不到 SaveChanges 与批量：那两条路上的 WHERE 长在 EntityTracker 上（欠账）。</summary>
+    /// 之后读路径、Update / Delete 两条链、批量写链与 SaveChanges 三段都会带上它。它与 Aop 的分工：
+    /// CudBuilding 是"整句文本改写的地方"，这一份是"谓词从哪儿来"。SaveChanges 那一半 2026-11-30 落地：
+    /// 被过滤器挡住的行算「行已不在」，冲突补查带同一把过滤器（§10.7）。</summary>
     public FilterRegistry Filters { get; }
 
     /// <summary>库里预置的写侧行为（今天只有 SoftDelete 一件）。它与 Filters 是两只对象、各管一半：

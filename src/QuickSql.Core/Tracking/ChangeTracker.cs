@@ -95,7 +95,9 @@ sealed class ChangeTracker(QuickSqlOrm orm, Schema.IEntitySchemaRegistry? schema
     }
 
     /// <summary>返回的是「本次改了状态的实例数」（各类型相加），0 就是这一轮没有任何东西变过。
-    /// 今天是全员逐列比（哈希短路"没碰过的行不进列比较"还没接线），代价随会话规模线性。</summary>
+    /// 全员逐列比是<b>设计即如此</b>（2026-11-30 P1-7 裁决结案）：纯 POCO 的赋值没有可观察信号，
+    /// 而内容哈希跳列比较不安全（撞哈希 → 静默丢 UPDATE）。代价随会话规模线性，理由记 §8.2 与 notes。
+    /// 若要接，只有一条安全路——非装箱的"当前值 vs 每列 typed 快照"比较，那是 schema/SPI 的功能改动。</summary>
     public override int DetectChanges()
     {
         var changed = 0;

@@ -351,7 +351,7 @@ sealed class InsertOrUpdateEngine<T> : IInsertOrUpdate<T> where T : class
         for (var key = 0; key < _keys.Length; key++)
             keys[key] = Quoted(dialect, _keys[key].ColumnName);
 
-        return strategy.UpsertClause(new UpsertColumns([.. settable, .. keys], settable, keys, name => Quoted(dialect, name)));
+        return strategy.UpsertClause(new UpsertColumns([.. settable, .. keys], settable, keys, Quoted(dialect, _table.Table.Name), name => Quoted(dialect, name)));
     }
 
     static string Quoted(ISqlDialect dialect, string identifier)

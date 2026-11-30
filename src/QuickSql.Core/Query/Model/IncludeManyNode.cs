@@ -25,20 +25,38 @@ public sealed class IncludeManyNode
 
     /// <summary>子节点（ThenIncludeMany 链）：挂在本节点子型上的再一层集合导航。与
     /// IncludeNode.Children 同一棵树形态，区别在每一层各发一条 SELECT，父端对象是上一层刚缝出来的
-    /// 那一批；Children 不进主查询，主查询 SQL 一个字符不变。</summary>
-    public List<IncludeManyNode> Children { get; } = [];
+    /// 那一批；Children 不进主查询，主查询 SQL 一个字符不变。init-only 的理由与 IncludeNode.Children
+    /// 逐字同源：接链换副本，分叉的两份模型不共享节点。</summary>
+    public IReadOnlyList<IncludeManyNode> Children { get; init; } = [];
 
     /// <summary>挂在本节点子型上的引用导航（ThenInclude）。形状与 AsSplitQuery 那一档的引用加载
     /// 一样：执行层按 WHERE 目标.PK IN（这一批子实体的 FK 值）另发一条 SELECT 再逐只缝回，主查询
     /// SQL 同样一个字符不变。与 Children 分两格是因为父端不同：那一格是子实体的子实体（往下走一层），
     /// 这一格是子实体手里的另一只实体（往旁边走一根）。</summary>
-    public List<IncludeNode> References { get; } = [];
+    public IReadOnlyList<IncludeNode> References { get; init; } = [];
 
     /// <summary>OrderByMany 落在本层子行上的序。执行层把它灌进这一层子 SELECT 的 OrderBy 槽——
     /// 发射在库里，不在内存里：缝完再排要在应用进程里付一次全量拷贝，"每父取前 N"那一族句子离开
     /// ORDER BY 根本发不出来。空清单 = 没点过这颗口，那一档子 SELECT 逐字节同形（方言对空序不发
     /// ORDER BY）；每层各拿各的清单，一颗口不隔层生效。</summary>
-    public List<IncludeManyOrdering> Orderings { get; } = [];
+    public IReadOnlyList<IncludeManyOrdering> Orderings { get; init; } = [];
+
+    /// <summary>换某一格清单的副本，其余字段（含没点名的那两格）原样。
+    /// 三格各由一颗接链口独占改写：Children 归 ThenIncludeMany、References 归 ThenInclude、
+    /// Orderings 归 OrderByMany，一次只动一格。</summary>
+    internal IncludeManyNode With(
+        IReadOnlyList<IncludeManyNode>? children = null,
+        IReadOnlyList<IncludeNode>? references = null,
+        IReadOnlyList<IncludeManyOrdering>? orderings = null) => new()
+    {
+        NavigationMemberName = NavigationMemberName,
+        ChildType = ChildType,
+        ChildFkColumnNames = ChildFkColumnNames,
+        ChildTrackerFactory = ChildTrackerFactory,
+        Children = children ?? Children,
+        References = references ?? References,
+        Orderings = orderings ?? Orderings,
+    };
 }
 
 /// <summary>子行序的一档：存的是接链那一刻就在子实体契约上认好的列（OrderByMany 的认列与链级

@@ -819,12 +819,13 @@ public sealed class MySqlDialectTests
             ["`ExternalCode`", "`Memo`", "`Id`"],
             ["`ExternalCode`", "`Memo`"],
             ["`Id`"],
+            "`QuickSqlOrder`",
             static name => $"`{name}`");
 
         Assert.Equal(
             "AS `fs`(`ExternalCode`, `Memo`, `Id`) ON DUPLICATE KEY UPDATE " +
-            "`ExternalCode` = IF(`Id` = `fs`.`Id`, `fs`.`ExternalCode`, `ExternalCode`), " +
-            "`Memo` = IF(`Id` = `fs`.`Id`, `fs`.`Memo`, `Memo`)",
+            "`ExternalCode` = IF(`QuickSqlOrder`.`Id` = `fs`.`Id`, `fs`.`ExternalCode`, `QuickSqlOrder`.`ExternalCode`), " +
+            "`Memo` = IF(`QuickSqlOrder`.`Id` = `fs`.`Id`, `fs`.`Memo`, `QuickSqlOrder`.`Memo`)",
             Provider.Bulk!.UpsertClause(columns));
     }
 
@@ -832,9 +833,9 @@ public sealed class MySqlDialectTests
     public void An_empty_settable_list_still_emits_a_complete_no_op_update_clause()
     {
         // 两条公开链目前拒绝只有主键的实体；策略口自身也不能吐出残缺的 ON DUPLICATE KEY UPDATE。
-        var columns = new UpsertColumns(["`Id`"], [], ["`Id`"], static name => $"`{name}`");
+        var columns = new UpsertColumns(["`Id`"], [], ["`Id`"], "`QuickSqlOrder`", static name => $"`{name}`");
 
-        Assert.Equal("AS `fs`(`Id`) ON DUPLICATE KEY UPDATE `Id` = `Id`", Provider.Bulk!.UpsertClause(columns));
+        Assert.Equal("AS `fs`(`Id`) ON DUPLICATE KEY UPDATE `Id` = `QuickSqlOrder`.`Id`", Provider.Bulk!.UpsertClause(columns));
     }
 
     [Fact]

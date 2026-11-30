@@ -245,10 +245,8 @@ public sealed class FilterRegistry
                 Relationship = node.Relationship,
                 TargetTable = node.TargetTable,
                 OnCondition = extra is null ? node.OnCondition : And(node.OnCondition, extra),
+                Children = children,
             };
-
-            foreach (var child in children)
-                rewritten.Children.Add(child);
 
             (result ??= [.. includes])[i] = rewritten;
         }

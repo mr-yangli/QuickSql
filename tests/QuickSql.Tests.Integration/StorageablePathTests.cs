@@ -325,6 +325,96 @@ public sealed class StorageablePathTests
 
         Assert.Equal(250, int.Parse((string) judge.Single()["N"], CultureInfo.InvariantCulture));
     }
+
+    /// <summary>⑤原子性（2026-11-30 P0 修复批）：三段中途失败，已经发出去的删与改必须一起回滚。
+    /// 失败由 CudBuilding 钩子只拦新增那一档注入——删与改真的发出去了（不是"什么都没做"的假绿），
+    /// 库里却必须原封不动。没有事务包裹时这一颗的红是：doomed 没了、keep 成了 99、fresh 没进来——半批。</summary>
+    [Fact]
+    public async Task A_failure_mid_sync_rolls_back_the_delete_and_update_stages()
+    {
+        Database.Ready();
+        Database.EnsureTable(typeof(StorableRow));
+
+        var aop = new QuickSqlAop();
+        var orm = Database.OrmWith(aop);
+
+        var keep = (int) await orm.Insert(storable("tx-keep", 10)).ExecuteIdentityAsync(ct);
+        var doomed = (int) await orm.Insert(storable("tx-doomed", 20)).ExecuteIdentityAsync(ct);
+
+        var result = await orm.Storageable(new[]
+        {
+            storable("tx-keep", 99, id: keep),
+            storable("tx-fresh", 5),
+        }).SplitDelete(r => r.Sku!.StartsWith(Batch)).ToStorageAsync(ct);
+
+        Assert.Single(result.DeleteList);
+        Assert.Single(result.UpdateList);
+        Assert.Single(result.InsertList);
+
+        aop.CudBuilding = e =>
+        {
+            if (e.Sql.Text.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase))
+                throw new QuickSqlException("注入的失败：新增段发不出去。");
+        };
+
+        await Assert.ThrowsAsync<QuickSqlException>(() => result.ExecuteCommandAsync(ct));
+
+        Assert.Equal("10", Assert.Single(StorableRows("[Id] = @id", ("@id", keep)))["Quantity"]);
+        Assert.Single(StorableRows("[Id] = @id", ("@id", doomed)));
+        Assert.DoesNotContain(StorableRows(Like, Tag), r => r["Sku"] == $"{Batch}/tx-fresh");
+    }
+
+    /// <summary>⑤的另一半：执行流上已有环境事务时，三段逐句 enlist 进它，不另开独立事务——
+    /// 判据押在 Rollback 之后库里原封不动：若内层自己开事务自己提交，外层这一撤就撤不掉那半批。
+    /// 提交之后同一份清单重新对账再执行，三段照常落库。</summary>
+    [Fact]
+    public async Task An_ambient_transaction_owns_the_sync_and_its_rollback_undoes_all_three_stages()
+    {
+        Database.Ready();
+        Database.EnsureTable(typeof(StorableRow));
+
+        var orm = Database.OrmWith();
+
+        var keep = (int) await orm.Insert(storable("amb-keep", 10)).ExecuteIdentityAsync(ct);
+        var doomed = (int) await orm.Insert(storable("amb-doomed", 20)).ExecuteIdentityAsync(ct);
+
+        StorableRow[] list() =>
+        [
+            storable("amb-keep", 99, id: keep),
+            storable("amb-fresh", 5),
+        ];
+
+        var result = await orm.Storageable(list()).SplitDelete(r => r.Sku!.StartsWith(Batch)).ToStorageAsync(ct);
+
+        Assert.Single(result.DeleteList);
+
+        using (var tran = orm.BeginTransaction())
+        {
+            Assert.Equal(3, await result.ExecuteCommandAsync(ct));
+
+            // 事务开着时不发裁判读：外层持着那几行的锁，另一条连接的 READ COMMITTED 读会阻塞到超时
+            // （锁基引擎上"未提交时读得到旧值"不成立，MVCC 那一族才成立）。判据押在 Rollback 之后：
+            // 内层若自己开事务自己提交过，外层这一撤就撤不掉那半批。
+            tran.Rollback();
+        }
+
+        Assert.Equal("10", Assert.Single(StorableRows("[Id] = @id", ("@id", keep)))["Quantity"]);
+        Assert.Single(StorableRows("[Id] = @id", ("@id", doomed)));
+        Assert.DoesNotContain(StorableRows(Like, Tag), r => r["Sku"] == $"{Batch}/amb-fresh");
+
+        // 提交那一侧：重新对账（上一次已回滚，桶还是那三个），环境事务提交后裁判逐格对上。
+        var again = await orm.Storageable(list()).SplitDelete(r => r.Sku!.StartsWith(Batch)).ToStorageAsync(ct);
+
+        using (var tran = orm.BeginTransaction())
+        {
+            Assert.Equal(3, await again.ExecuteCommandAsync(ct));
+            tran.Commit();
+        }
+
+        Assert.Equal("99", Assert.Single(StorableRows("[Id] = @id", ("@id", keep)))["Quantity"]);
+        Assert.Empty(StorableRows("[Id] = @id", ("@id", doomed)));
+        Assert.Single(StorableRows(Like, ("@p", $"{Batch}/amb-fresh")));
+    }
 }
 
 /// <summary>同步链的靶实体（默认键档）：约定命中 <c>Id</c> ⇒ 主键 + 自增，与 <see cref="StorableRow"/>

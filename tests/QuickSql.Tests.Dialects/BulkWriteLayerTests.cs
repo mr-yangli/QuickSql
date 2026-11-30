@@ -659,7 +659,7 @@ public sealed class BulkWriteLayerTests
         // 每一列都以主键判据守住：主键相同才更新；MySQL 因非主键唯一键进重复分支时，七列都取原值。
         var settable = new[] { "CustomerName", "CustomerId", "Amount", "State", "CreatedAt", "PaidAt", "Note" };
         var assignments = string.Join(", ", settable.Select(static column =>
-            $"`{column}` = IF(`Id` = `fs`.`Id`, `fs`.`{column}`, `{column}`)"));
+            $"`{column}` = IF(`QuickSqlOrder`.`Id` = `fs`.`Id`, `fs`.`{column}`, `QuickSqlOrder`.`{column}`)"));
 
         Checks.Has("ON DUPLICATE KEY UPDATE " + assignments, text);
         Assert.Equal(7, Checks.Occurrences(text, " = IF("));
@@ -718,7 +718,7 @@ public sealed class BulkWriteLayerTests
         var mysql = MySql.Orm().UpdateRange(rows).WithBulk(BulkWriteMethod.Upsert).Explain();
 
         Checks.Has("AS `fs`(`Memo`, `Book`, `Line`) ON DUPLICATE KEY UPDATE " +
-                   "`Memo` = IF(`Book` = `fs`.`Book` AND `Line` = `fs`.`Line`, `fs`.`Memo`, `Memo`)", mysql.Commands[0].Text);
+                   "`Memo` = IF(`QuickSqlBulkLedger`.`Book` = `fs`.`Book` AND `QuickSqlBulkLedger`.`Line` = `fs`.`Line`, `fs`.`Memo`, `QuickSqlBulkLedger`.`Memo`)", mysql.Commands[0].Text);
 
         // 每行 1 颗载荷 + 2 颗键 = 3 颗，两行 6 颗。
         Assert.Equal(6, mysql.Commands[0].Parameters.Count);

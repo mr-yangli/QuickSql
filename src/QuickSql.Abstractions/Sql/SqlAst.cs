@@ -139,7 +139,7 @@ public enum BinaryOperator
     IsDistinctFrom,
 }
 
-public enum UnaryOperator { Not, Negate, IsNull, IsNotNull, IsTrue, IsFalse }
+public enum UnaryOperator { Not, Negate, IsNull, IsNotNull, IsTrue, IsFalse, BitwiseNot }
 
 // ── 语句 ──────────────────────────────────────────────────────────────
 

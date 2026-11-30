@@ -11,7 +11,8 @@ namespace QuickSql.Providers.Xugu;
 /// 各槽位共用同一批实例：Expressions.Register 的覆写必须同时对翻译器和方言生效，各 new 一份会出现"注册了却不改行为"的幽灵 bug。
 /// 能力位 7 位，每一位都指得出产出文本。刻意不声明的位各有理由：Boolean_Type——位只跟存储型走，
 /// bool 落 TINYINT 期间永不声明（库虽有原生 BOOLEAN）；Identity_ExplicitInsert——有 IDENTITY_MODE 会话参数但
-/// "改会话"的形状 SPI 接不住，Core 也没有调用路径；Upsert_MergeInto——语法在（产物发过）而 src 一行都没发过；
+/// "改会话"的形状 SPI 接不住，Core 也没有调用路径；Upsert_MergeInto——发射口已接且活库复点过
+/// （见 XuguDialect.Emit(upsert) 类注释），位仍未声明：账本（CapabilityLedgerTests xugu 卷）尚未给这一位入账；
 /// Json_Type——类型页有那一档而 Json 泛型没有发射口；其余位没有按位分派的发射口。MultiStatement/MultiResultSets
 /// 不声明：多语句批没有产物演示过，建表尾部的分号串联只能走脚本路径。</summary>
 [QuickSqlProvider(DbKind.Xugu)]

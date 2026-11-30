@@ -367,6 +367,12 @@ sealed class UpdateBulkEngine<T> : IUpdateBulk<T> where T : class
             var parameters = new ParameterTable(count * (_settable.Length + _keys.Length));
             var text = new StringBuilder(StatementEmitter.EstimateLength(count * (_settable.Length + _keys.Length), IdentifierChars()));
 
+            // P1-8：一条命令一份共享书写器，直接写进上面的 text。原先每行各 new 一只
+            // SqlWriter(new StringBuilder(256), …) 再 ToSqlString + text.Append —— 每行白白付一只
+            // 256 容量的 StringBuilder（含其 512B char[] 缓冲）+ 一只中间字符串 + 一次拷贝；
+            // 并档每行一句 UPDATE，这笔按行数涨。编号仍长在共享 parameters 上，故文本与占位符名逐字不变。
+            var writer = new SqlWriter(text, parameters, dialect.ParameterPrefix);
+
             for (var row = first; row < first + count; row++)
             {
                 // 写入位取取值段那份（AuditValue 之后的格子），键位仍然直接读实体：那几列是定位条件，不过钩子。
@@ -404,13 +410,11 @@ sealed class UpdateBulkEngine<T> : IUpdateBulk<T> where T : class
 
                 var ast = new UpdateStatement { Table = _table, Sets = sets, Where = finalWhere };
 
-                var writer = new SqlWriter(new StringBuilder(256), parameters, dialect.ParameterPrefix);
-                dialect.Emit(in ast, writer);
-
+                // 分隔符走同一只书写器（与 text 共享底层 StringBuilder），随后 Emit 把本行的 UPDATE 续在后面。
                 if (text.Length > 0)
-                    text.Append(" ; ");
+                    writer.Append(" ; ");
 
-                text.Append(writer.ToSqlString());
+                dialect.Emit(in ast, writer);
             }
 
             var emitted = new DialectSql(text.ToString(), parameters);
@@ -584,7 +588,7 @@ sealed class UpdateBulkEngine<T> : IUpdateBulk<T> where T : class
         for (var key = 0; key < _keys.Length; key++)
             keys[key] = Quoted(dialect, _keys[key].ColumnName);
 
-        return strategy.UpsertClause(new UpsertColumns([.. settable, .. keys], settable, keys, name => Quoted(dialect, name)));
+        return strategy.UpsertClause(new UpsertColumns([.. settable, .. keys], settable, keys, Quoted(dialect, _table.Table.Name), name => Quoted(dialect, name)));
     }
 
     static string Quoted(ISqlDialect dialect, string identifier)

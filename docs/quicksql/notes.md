@@ -62,6 +62,7 @@
 - `src/QuickSql.Abstractions/Query/IQuery.cs + IQuery<T>.IgnoreQueryFilters / IgnoreQueryFilter / WithSql / OrderBy(string) / FromPrimary / ToArrayAsync`：这一族只落在单表链（arity 1）这一档，联表链上没有对应口子，是一处已记名的缺口（联表后想跳过过滤器只能回单表链重起）。
 - `src/QuickSql.Abstractions/Query/IQuery.cs + IQuery<T>.UnionAll`：SqlSugar 的 Clone() 把 Take/Skip/OrderBy 原样复制进每一腿，是"取前 10 行变每腿各取 10 行"的反面教材；本家在腿上点名这些当场拒。
 - `src/QuickSql.Abstractions/Query/IQuery.cs + IQuery<T>.AnyAsync`：v0.38 第十九笔从"COUNT(*) 大于 0、语义对但没到最优"改成"SELECT 1 取第一行"的存在性探针。
+- `src/QuickSql.Core/Query/Model/IncludeNode.cs + IncludeManyNode.cs + QueryEngine.cs`：修复记录（2026-11-30 P0 批）——Include 两棵节点树曾是 §5.11 不可变承诺的唯一例外：三格清单是可变 List、四颗接链口就地改，分叉共享节点（后接的层长进先分叉那份）且 ColumnOffset 并发互写。现收进同一条纪律：init-only IReadOnlyList + 接链重建整棵森林副本，引擎四口回 (Engine, 节点) 二元组。集合链的污染主查询文本看不出来，见证只能押语句数（集成 CascadePathTests 分叉两条）；引用链押 LEFT JOIN 张数（离线 NavigationAutoJoinTests 分叉一条）。
 
 ### Sql
 
@@ -138,6 +139,7 @@
 - `src/QuickSql.Core/Execution/QuickSqlTransaction.cs → Rollback`：doc 对齐账——原稿注释写"不抛"与实现一直不符（try/finally 没有 catch，驱动的回滚错误照抛）；承诺已改为如实：幂等与 Finish 一定执行，异常照实向上。
 - `src/QuickSql.Core/Execution/TransactionCapability.cs → 类注释`：历史账——分岔依据补齐前，全 src/ 对 `DbCapabilities.Transactions` 掩码的真实读者为零（只有 SchemaSyncer 读过别的位），"能力位零消费者"旧账靠立读者结掉，不是靠改位表；行为诚实条款同段也住在位注释与用法册 §2.4，三处同源、改判必须三处一起动。
 - `src/QuickSql.Core/Execution/ConnectionSources.cs → 类注释`：连接串"不进版本库"的边界——连接串只活在这一格与 Options 上，不进元数据、不进契约。
+- `src/QuickSql.Core/Execution/RawSql.cs → ShapeOf / ArgsShape`（2026-11-30 P1-4）：参数对象属性形状按运行期 Type 缓存（`ConcurrentDictionary<Type, ArgsShape>`，GetProperties+滤索引器只扫一次），值仍每执行 GetValue（值各异不得缓存）。RawCount 与 Usable 分存守住两颗不同报错（「没有公共实例属性」vs「只有索引器」）。`[RequiresUnreferencedCode]` 标在 ShapeOf 方法上而非 lambda（lambda 是独立方法，DAM 标注不流入；IL2070/IL2111 两坑）。见证 RawSqlBench Alloc Ratio 0.91（−9%）、RawAdoTests 18/18。**余项**：Bind 摘前缀 Substring（见上 AdoExecutor→Bind 格，维持不做）。
 
 ## Orchestration
 
@@ -147,7 +149,7 @@
 - `src/QuickSql.Core/Orchestration/DbContext.cs → AddRange`：不是无痕降级但也没有回滚——同键冲突抛出时批次是半成品，已收进会话的那几只不退回。
 - `src/QuickSql.Core/Orchestration/DbContext.cs → DisposeAsync`：历史账——"这个方法不能是 async"是示例第一跑撞出来的：async 方法里哪怕第一个 await 之前赋值 AsyncLocal 也只活在它自己的副本上，调用方那条流从此一直留着"写过"的戳子，读写分离静默失效且绿得看不出来。
 - `src/QuickSql.Core/Orchestration/QuickSqlOrm.cs → SchemaSyncColumns / SchemaSyncDropIndexes`：决策记录（2026-10-06 用户当面定的）——"改了表备注、小数长度、索引那些都要同步"（列级档默认开）；"补一列与删一条索引不是一个风险档"（删索引默认关）。
-- `src/QuickSql.Core/Orchestration/QuickSqlOrm.cs → Filters`：欠账/重开条件——全局过滤器今天管不到 SaveChanges 与批量：那两条路上的 WHERE 长在 EntityTracker 上（判据与落地记录原注 §10.7 / §14 P1）。
+- `src/QuickSql.Core/Orchestration/QuickSqlOrm.cs → Filters`：裁决记录（2026-11-30 用户定的）——SaveChanges 那一半已接线：被过滤器挡住的行算「行已不在」，冲突补查带同一把过滤器，不为 0 行开第三种成因；落点 EntityTracker.FilterPredicate / WhereWithTokens / ReadTokensAsync，见证集成册 FilterWritePathTests（离线册 NoDriverFactory 碰一下就抛，执行不了那条路）。批量那一半更早落地（BulkWriteLayerTests）。仍欠：写侧两条链没有按名跳过的口子、arity≥2 没有 IgnoreQueryFilters（原注 §10.7 / §14）。
 - `src/QuickSql.Core/Orchestration/QuickSqlOrm.cs → CreateSharedContext`：并发边界——共享的是同一只 ChangeTracker 而它不是线程安全的，父帧先建再 Task.WhenAll 扇出的并发分支会同时改同一本账，这一档不设闸门（加了就是新公开语义，原记 §14 P1 余项）；要并发就各自开流或各自 CreateDbContext。
 - `src/QuickSql.Core/Orchestration/QuickSqlOrm.cs → Update(entity)`：历史账——RefuseCollection 判据选"实例形状"而不是 typeof(T).GetInterface，是因为后者在裁剪产物上要求把 DynamicallyAccessedMembers 一路标到公开方法的泛型参数上；"整只实体写回 + 某一列在库里算"的混合现场在这一档不成立（原记 §14）；编译期就红这件事欠着（本家没有能看调用点的分析器）。
 - `src/QuickSql.Core/Orchestration/QuickSqlOrm.cs → Select/RootEngine/Insert`：历史账——读路径 RUC/RDC 入口税是 G1 预翻译没落地前的形状，"G1 路径全链路 0 反射"闸门达成后应从入口逐个摘掉；写侧（Insert/InsertRange/UpdateRange/DeleteRange）已零反射（原 §14 验收项）。
@@ -163,6 +165,7 @@
 - `src/QuickSql.Core/Write/InsertOrUpdateEngine.cs → 类注释`：已知缺口（原记 §14）——upsert 的审计种类报 "update"：一条 upsert 的行可能插可能改，"只在插入时补 CreatedAt"那类语义留给能判命中与否的那一天，今天不假装分得开。
 - `src/QuickSql.Core/Write/BulkWriteEngines.cs → UpdateBulkEngine.ExecuteBulkAsync / BulkAtomicity`：实测读数（改判依据，2026-10-07）——并档把往返并了而没把提交并了，InnoDB 每次提交 flush 一次 redo；同一台远端实例、同一批 2000 行整行更新 6386 ms ∶ 263 ms，裸 ADO 对照组 7419 ∶ 920，差距全部来自提交次数（`obj/logs/fscompare-C.txt` S3 四支诊断档）。原稿"跨命令不是原子的：要整批原子就包事务"按速度改判为默认整批一次提交。
 - `src/QuickSql.Core/Write/BulkWriteEngines.cs → UpdateBulkEngine.Build`：性能账（v0.39 修的那格）——过滤器与点名条件此前在行循环里逐行重付：1000 行 × 2 条过滤器 = 2000 次完整表达式树归约；现翻译一次、行循环只做树拼接。
+- `src/QuickSql.Core/Write/BulkWriteEngines.cs → UpdateBulkEngine.Build`（2026-11-30 P1-8）：并档循环每行各 `new SqlWriter(new StringBuilder(256), …)`+`ToSqlString`+`text.Append`，每行白付一只 256 容量 StringBuilder（~512B char[]+对象）+一只中间字符串+一次拷贝。改为一条命令一只共享书写器直接写进共享 `text`，分隔符走 `writer.Append(" ; ")`；编号长在共享 ParameterTable 上故文本与占位符名逐字不变（离线黄金钉复验）。`Build` 无 await，ref struct 书写器可跨行持有。upsert 档本就一条命令一只书写器。省额 ~1.3KB/行（约占该路一成，大头是每行 AST record）；`UpdateRangeBench` 稳态 12.07 MB/1000 行 op。A/B 未单跑（revert-测-复原未做），要精确 delta 可补。
 - `src/QuickSql.Core/Write/BulkWriteEngines.cs → Decide`：语义边界——Upsert 档退档换掉的是语义不只是速度：库里没有的那一行不会再插进去；Auto 不承诺任何档、点名而拿不到才算降级。
 - `src/QuickSql.Core/Write/BulkWriteEngines.cs → DeleteBulkEngine`：形状边界——复合主键拒收的理由：IN 清单装不下元组，逐对 OR 展开又绕开参数预算的账，两害都不如指路。
 - `src/QuickSql.Core/Write/StatementEmitter.cs → ConservativeParameterBudget`：对照读数（v0.31，v11.0.0 改判）——五家里走到这一份兜底的是两家（OracleProviderBase.Bulk 与 XuguProvider.Bulk 交回 null），报得出数字的是三家：2100 / 32767 / 65535；逐家块数由 DialectParityTests 钉死（3 / 1 / 50 / 1 / 50）。**v11.0.0：虚谷毕业**（XuguBulk 安全界 2048 实测、性能终值 300 拐点），兜底消费者缩回 Oracle 血统一族；块数账翻为 3 / 1 / 50 / 1 / 16。
@@ -173,10 +176,11 @@
 - `src/QuickSql.Core/Write/Storageable.cs → Canonical`：边界——整型统一成 long 的代价：ulong 键值高过 long.MaxValue 那一颗在对账前抛溢出；主键大到那一档的表不在本库服务面里，抛比错对账诚实。
 - `src/QuickSql.Core/Write/Storageable.cs → KeyProjector`：性能账——存在性对账那一句从整行投影收成只投键列（`x => new T { Key = x.Key }` 落进投影翻译的成员初始化臂，选列按槽位出）：省的是**列宽不是行宽**——谓词只命中被点名的键，行数上限本就是清单大小，所以宽实体（长文本/JSON/位图列）才量得出差，三列小表基本无感。删除桶那一读刻意不动：`ExecuteDeleteAsync` 全程只用键，但 `DeleteList` 交出去的是"库原样读回的那一份"给人看，收成键投影就等于交出非键列全默认值的半成品。A/B 读数（sqlite 靶库，`Reconciliation_reads_only_the_key_columns`）：投影在场时对账句是 `"t0"."Sku"`，摘掉后是 `"t0"."Id", "t0"."Sku", "t0"."Quantity"`。
 - `src/QuickSql.Core/Write/Storageable.cs → ToStorageAsync`：坑——对账两读都得带着全局过滤器（软删那一族）走 `orm.Select<T>()` 这条正路：过滤器只叠进 WHERE、从不进选列，所以收窄选列不影响它；哪天为省事把存在性判定换成绕过过滤器的裸 SQL 或逐颗键 EXISTS，库里被软删的行会判成"存在"→ 发一句打不到行的 UPDATE，或反过来判成"不存在"→ 种出重复行。
+- `src/QuickSql.Core/Write/Storageable.cs → ExecuteCommandAsync`：修复记录（2026-11-30 P0 批）——三段同步（删→改→插）此前各自 autocommit，中段失败留半份同步；现按第 8 项同式自开事务（行数>1 ∧ 有事务位 ∧ 无环境事务）。判据取行数不取语句数：执行前量不到语句数（改档可能并句），行数是上界，合并档在场宁多包不漏包。见证那条环境事务用例的判据全押在 Rollback 之后——事务未提交时裁判连接（READ COMMITTED）读中段会被行锁挂到超时，这不是 bug 是锁。
 
 ## Tracking
 
-- `src/QuickSql.Core/Tracking/ChangeTracker.cs → DetectChanges`：重开条件——哈希短路（没碰过的行不进列比较）还没接线，今天全员逐列比；该门禁项（ChangeTrackerDetect10k）未实现，理由原记 §14。
+- `src/QuickSql.Core/Tracking/ChangeTracker.cs → DetectChanges`：2026-11-30 裁决结案（P1-7，不再排期）——"哈希/脏位短路"三项前提都不成立：哈希跳过不安全（内容哈希撞了 → 静默丢 UPDATE，本库满屏空键/0 行闸门在防的那族 bug，EF 亦不做）；脏位无安全来源（纯 POCO 赋值无可观察事件，要 INPC/源拦截 = 改编程模型的功能缺口）；装箱不可跳读（`IEntityTypeSchema` 只暴露装箱 `GetValue`，非装箱比较需每列 typed 快照 + 生成器新口 ≈ 小版本，已记为可立 Plan 的 SPI）。故维持 EF 等价逐列比；基准注脚那句"DetectClean 那个数是短路最多能省的上界"据此高估，不做功能改动拿不到。代价（只读重会话每轮逐列装箱）留作已知。
 - `src/QuickSql.Core/Tracking/ChangeTracker.cs → EnsureNoSplitWrites`：裁决记录——分表实体与跟踪器互斥：会话的账按主键记，而分表里"同键的两行"是能存在的两行（Id 自增而表按月切时，两张片各自的 1 号互不相干）；身份映射不成立要先定"跨片的一行由什么指认"（原记 §16.4 已裁）。
 - `src/QuickSql.Core/Tracking/ChangeTracker.cs → WriteCluster`：裁决记录——跨集群的保存"整批拒"而不是"按集群拆成几场事务依次提交"：后者改了「一批=一场事务」的承诺，第二批失败时第一批已在库而报告只有一份 Success=false。
 - `src/QuickSql.Core/Tracking/ChangeTracker.cs → HasPendingTemps / ResolveTempKeys`：边界——自引用（同一类型内部）的临时键换不出：类型序排不出同一类型内部的先后（原记 §14，"先插一行空外键再补 UPDATE"的延迟写入那一档不做）。
@@ -187,6 +191,8 @@
 - `src/QuickSql.Core/Tracking/EntityTracker.cs → Track`：边界——物化路径不覆盖已跟踪实例的值（可能已被改过还没保存）；"重读并让库赢"是 Refresh 的活，未接线（原记 §14 P1）。
 - `src/QuickSql.Core/Tracking/EntityTracker.cs → AssignTempKey`：边界——临时主键只服务"单列、带符号整型、自增"一种形状；客户端生成的键（Guid 那一派）不代填也不回读（原记 §14）。
 - `src/QuickSql.Core/Tracking/EntityTracker.cs → PostFlush`：边界——整批抛在半路时结算走不到，临时键的账不清：那是"回滚后同一会话继续写"那一格的题（原记 §14）。
+- `src/QuickSql.Core/Tracking/EntityTracker.cs → WriteDeletesAsync`（2026-11-30 P1-5）：同一无软删、无并发令牌、单列主键的表上摘多行，合批成一句 `WHERE 键 IN (…)`（复用 `DeleteBulkEngine` 的 `InExpression`+`EmitDelete`，按 `InListParameterBudget` 切块）。三门缺一（软删逐实体 `SoftDeleteValues`/时间不同、并发令牌要逐行冲突归因、复合键 IN 装不下元组）即整桶退回逐行 DELETE，判据一字不改。单颗键仍发 `= @p` 而非单值 IN（文本更短、与旧行为一致）。两把判据（改键 `ValueEquals`、空键 `IsDefinite`）收篮前逐行照，合批不省判据。见证：SQLite 真库 `Deleting_several_keyed_rows_collapses_into_one_in_statement`（3→1 句且确删）。
+- `src/QuickSql.Core/Tracking/EntityTracker.cs → WriteSingularAsync / UpdateSingularText`（2026-11-30 P1-6）：同掩码桶 >1 行且「无并发令牌 ∶ 摘 SET 的 Version+1 与 WHERE 逐行快照、无全局过滤器 ∶ WHERE 无参数尾巴、无 CudBuilding ∶ 改写钩子须逐句见真发射」三门齐备时，UPDATE 文本按首行发射一次取文、逐行复用（`UpdateSingularText`），每行一颗新 `ParameterTable` 从 @p0 起按 [SET 值→WHERE 键] 用 `binder.FactsOf` 直填。往返不变（`StatementCount`=行数，兼作"没误合"的回归闸）。**编号纪律纠偏**：scratch 必须用默认 `@p+序号`（跟踪器写链 `StatementEmitter.Writer` 本就不传 namer），首版误传 `dialect.ParameterNamer` → SQLite 报「Must add @p0,@p1」；与 InsertEngine 缓存路（传 namer）不同形是因为两条链的文本发射口不同。**只过 `ApplyBinding` 不过 `ApplyCud`**：CudBuilding 非空时复用门关闭，缓存路永不与整句改写共存，与 InsertEngine 同口径。
 - `src/QuickSql.Core/Tracking/EntityTracker.cs → WriteUpdatesAsync`：口径账——合并档的 Rows 是真变化的行数（守卫挡掉"库里已经是这个值"的行），逐条档是命中数；两档各有一条真库用例钉着（原 §12.4 第 2 项）。合并之后 Rows 少于行数不能区分「没变」与「已经不在了」，要逐行归因开单行桶。
 - `src/QuickSql.Core/Tracking/EntityTracker.cs → WriteDeletesAsync`：裁决留白——软删在册时 0 行只有"版本不匹配"与"行已经不在了"两种成因；刻意不往 WHERE 加"且尚未置位"那一支，加了才需要"被挡住的行算不算一次并发冲突"那句裁决（归用户，原记 §14 P1 余项）。
 - `src/QuickSql.Core/Tracking/EntityTracker.cs → IsIntegerClrType`：历史账——旧判据把 uint/ulong 也算进"应用自维护"，与 IncrementTokenValue 的支持面对不上，那类实体会安静通过启动期、到第一次 SaveChanges 的回填步才炸；收窄后走回读（值库不改，语义成立）。
@@ -212,6 +218,8 @@
 - `Query/QueryEngine.cs + PagedCore`：偏移溢出实测读数——int.MaxValue 档（消费侧仓储"取全部"的缺省，现场一次可授权角色列表撞到的）在 int 上翻成负数，发出去是 LIMIT -2147483648，库以 "LIMIT must not be negative"（PG 2201W）收尾，读起来像库坏了其实是溢出。
 - `Query/QueryEngine.cs + FirstOrThrowAsync / AllAsync`：两格落地日期账（2026-11-01 补齐）。
 - `Query/QueryModelPrinter.cs + Print`：规范文本的设计约束——表源两种非默认来路、合并形状、选片物理名、OVER 两段都必须在文本里看得见，否则等价性测试漏掉一整类差异；新增 ProjectionPlan 必须同时在 Printer 登记规范形态（已由异常消息钉住）。（要点已留注释，此条补出处叙述。）
+- `Query/QueryEngine.cs + Variant / Effective`（2026-11-30 P1-1）：`_capped/_any/_count/_totalCount` 四槽按 `ReferenceEquals(model)`+FilterVersion 记忆化派生模型；`Effective()` 在 `!Filters.HasAny` 时缓存基模型（§10.7 闭包新鲜度——带过滤器时不缓存，否则换 ct/参数会复用旧闭包）。同一链反复 First/Any/Count 不再每执行重建。
+- `Query/QueryCompiler.cs + EstimateParameterCount` / `QueryEngine.cs + QueryEngine.Tree.cs`（2026-11-30 P1-2）：递归 AST 精确数 ParameterValue（列/源/where/groupby/having/orderby/offset/limit；SourceSubquery/Derived 递归、Union 求和、RawText 取 Parameters.Count、闭层次叶子→0），只在缓存未命中那次付扫描代价。四处读写器（Build/拆分批量读/LoadingFilter/TreeFirstSql）改容量式 `ParameterTable`。见证 ReadParamBench 256 参 IN：Alloc Ratio 0.85（−15.4%）。
 
 ### Translation（Translation/）
 
@@ -236,6 +244,9 @@
 - `Materialization/MemberAccessors.cs + MemberAccessors`：单独立支的来历——同一段体在五个地方各写过一遍（取键两对、引用/集合导航、Include 导航设置器），每遍都只记得反射定位、忘了反射调用，每行每颗键留一次反射调度（§12.8 第 8 行那一格）；换掉的反射调度按实测每次数十纳秒量级；G1 生成的实现自带等价委托（EntitySchemaRegistry 同一取向）。§12.7 A「写侧 0 反射」出处（CascadeEnter）。
 - `Materialization/MemberAccessors.cs + ParameterlessConstructor`：实测——把可见性当门槛时 INSERT 与 SELECT 响同一句话（整族实体读写两侧一起拒）。
 - `Materialization/MemberAccessors.cs + Getter / ReflectionEntitySchema.BuildReader`：门禁第 8 行（数 src/ 反射字样）约束了两处写法（方法组转换代替反射查找、局部 var 代替静态 MethodInfo 字段）。
+- `Materialization/Materializer.cs + Assemble / DtoRows / ReadSlot`（2026-11-30 P1-3）：DTO 投影零装箱。编译体改 `Func<DbDataReader, byte[], T>` 无状态、按 ReaderKey 缓存一次；probe 票从编译体挪到每执行一颗的 `DtoRows` 包装闭包（与 EntityRows 同纪律——并发查询各持各的可变票，按 reader 引用重探），`ReadSlot<T>` 按票走 `ScalarArm<T>.Read`、Boxed 才回 `ValueConverter.Read<T>`，非空臂 `GuardsNull` 时先 IsDBNull→default。**钉放宽（用户裁决）**：MaterializerCacheTests「委托引用相等」→「编译体引用相等」（反射读闭包按委托类型认 compiled 字段，不靠字段名）、「无状态共享」→「每执行闭包重探」。见证 DtoMaterializeBench 1001 行三槽 Alloc Ratio 0.34（−66%）。**余项处置（2026-11-30）**：枚举双箱按 by-design 结掉（`ZeroBoxingTests` 钉死枚举走装箱门、`ArmFor` 必须 null，理由是装箱门 `Enum.ToObject` 对越界数值更稳，见下格）；RawRowReader object 管线已去箱（见下格）。
+- `Materialization/RawRowReader.cs + Plan.ColumnSetter`（2026-11-30 P1-3 余项）：原生 SQL 报表出口每属性原挂两只委托——`Func<…,object>`（读口 `Expression.Convert(…,object)` 装箱）+ `Action<object,object?>`（`MemberAccessors.Setter` 拆箱赋值），每行每列一次 box+unbox。改为每属性一只 `Action<T,DbDataReader,int>`：`Expression.Assign(Expression.Property(entity,prop), Expression.Call(ValueConverter.Read<TProp>,reader,ordinal))`，typed 读直落 typed 属性、不过 object。属性已滤 `CanWrite`、`Assign` 两侧同型。见证 `RawAdoTests` 对象装配那批（按名不按位/大小写折叠/未匹配列留默认/decimal·int·string·null）逐字过。
+- `Materialization/ReadOps.cs + Probe / DirectRead.ArmFor`（2026-11-30 枚举裁决）：枚举走装箱门是 `ZeroBoxingTests` 钉死的不变量（`OrderState`/`OrderState?`→`ReadOps.Boxed`、`ArmFor(枚举)`→null），非疏漏。理由：装箱门 `ValueConverter.To<T>` 的 `Enum.ToObject(underlying, Convert.ToInt64(value))` 对任意/越界数值都稳，直读底层 reinterpret 要另守"未登记数值也读得出"。省额仅枚举列 ~24-32B/行，权衡后保留装箱门、不加 arm。
 
 ### Schema（Schema/）
 
@@ -324,7 +335,7 @@
 - `EntityFactsWriter.cs · DefaultLiteral`：带后缀型（decimal/float/double/ulong）把后缀写死，否则生成的代码在整数字面上类型悄悄漂移（`12.5` 是 double 不是 decimal）。
 - `EntityFactsWriter.cs · RenderSchema`：生成文件里 `from`/`ops` 局部变量——序号是"起点 + 列位"一个加法（票上只有起点与档位），整表无臂时不写 ops 局部。
 - `ProviderRegistrationGenerator.cs · 类注`：三条边界——provider 叶子自己不产这段生成（注册发生在组装根）；没引 provider 或未挂生成器时零产出、ProviderRegistry 空表，QuickSqlOrm.Create 抛"未挂生成器或没引用 provider"；同一颗 DbKind 多来源按 (Kind, 全名) 稳定排序、后写为准。
-- `ProviderRegistrationGenerator.cs · Collect`：同 Kind 撞车按全名字典序保留"最后一个"、本版不发诊断——将来若真需要"两份 provider 抢同一颗 Kind"应响，再补 QuickSql005（重开条件）。
+- `ProviderRegistrationGenerator.cs · Collect`：同 Kind 撞车按全名字典序保留"最后一个"、本版不发诊断——将来若真需要"两份 provider 抢同一颗 Kind"应响，再补 QuickSql008（重开条件）。
 - `ProviderRegistrationGenerator.cs · Collect`：缺 `public const string DriverKey` 就整颗不登记——QuickSqlOrm.Create 走内建表解析时抛"该 Kind 无登记"更清晰。
 - `ProviderRegistrationGenerator.cs · Collect`：四个类型（attribute/dbKind/idbProvider/factory）缺一即零产出，真正的守门是"只引了 provider 而没把生成器挂作 Analyzer"。
 

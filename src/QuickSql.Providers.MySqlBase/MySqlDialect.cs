@@ -60,6 +60,14 @@ public class MySqlDialect(DbKind kind, MySqlTypes types, MySqlKeys keys, MySqlVa
     /// 这一家要点名缺的是 LAST_INSERT_ID() 那颗槽位，所以转交而不留默认那句。</summary>
     protected override void EmitReturning(SqlWriter writer, IReadOnlyList<ColumnContract> returning) => keys.EmitReturning(writer, returning);
 
+    /// <summary>位取反 ~：MySQL 血统有这颗一元运算符。</summary>
+    protected override void EmitBitwiseNot(SqlExpression operand, SqlWriter writer)
+    {
+        writer.Append("~(");
+        EmitExpression(operand, writer);
+        writer.Append(')');
+    }
+
     /// <summary>"任何表源都不接受"：来了就抛，keyword 连看都不看。与 Oracle 血统同抛而理由不同条：
     /// 那一族目标不能起别名，这一家目标能起别名，缺的是"把别的表带进来"的子句本身。
     /// 不学金仓把 INNER 条件折进 WHERE：那一家只吃逗号表源，折一下语义不变；这一家连逗号表源都没有

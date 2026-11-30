@@ -10,8 +10,8 @@ namespace QuickSql.Providers.OracleBase;
 /// BuiltinDrivers 解析后注入。各槽位共用同一批实例——Expressions.Register 的覆写必须同时对翻译器
 /// 和方言生效，各 new 一份就会出现"注册了却不改行为"的幽灵 bug。能力位刻意少声明且逐位有产出对应；
 /// 不声明的每一条都要理由：bool 落 NUMBER(1) 所以不声明 Boolean_Type（否则 EmitBooleanEquality 走错分支）、
-/// 没有可作为结果集发出的 OUTPUT/RETURNING 所以不声明 Returning、MERGE INTO 语法存在但一行都没发过
-/// 所以不声明 Upsert_MergeInto、Cte/WindowFunctions/Count_Over_Window 没有按位分派的发射口。</summary>
+/// 没有可作为结果集发出的 OUTPUT/RETURNING 所以不声明 Returning、MERGE INTO 发射口已接而形态是厂商文档口径、
+/// 未在活库上跑过所以不声明 Upsert_MergeInto、Cte/WindowFunctions/Count_Over_Window 没有按位分派的发射口。</summary>
 public abstract class OracleProviderBase : IDbProvider
 {
     readonly OracleTypes _types = OracleTypes.Instance;

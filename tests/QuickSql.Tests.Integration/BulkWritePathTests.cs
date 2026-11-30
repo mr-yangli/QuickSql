@@ -464,7 +464,7 @@ public sealed class BulkWritePathTests
     /// 探针给的列名是假的：这一颗只判"交不交得出东西"，而那两家的产出与列名无关（MySQL 起一个行别名、
     /// PG 报一份冲突目标），真列名的形状由离线册逐字钉。</summary>
     static bool DeclaresUpsert => Database.Provider.Bulk?.UpsertClause(
-        new UpsertColumns(["probe_a", "probe_b"], ["probe_a"], ["probe_b"], static name => name)) is not null;
+        new UpsertColumns(["probe_a", "probe_b"], ["probe_a"], ["probe_b"], "probe_t", static name => name)) is not null;
 
     static string NoUpsertTail =>
         $"{Posture} 没交一句 upsert 的句尾（UpsertClause 交回 null），这一档在这一家要点名才降级、" +

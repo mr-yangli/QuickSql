@@ -37,8 +37,8 @@ public static class IncludeExtensions
 
         var engine = fq.Engine;
         var parentNode = fq.LastIncludeNode;
-        var node = engine.ThenInclude(parentNode, navigation);
-        return new QuickSqlIncludableQuery<T, TProp>(engine.AddIncludeTable(node), node);
+        var (next, node) = engine.ThenInclude(parentNode, navigation);
+        return new QuickSqlIncludableQuery<T, TProp>(next, node);
     }
 
     static QueryEngine GetEngine<T>(IQuery<T> query) where T : class
@@ -64,8 +64,8 @@ public static class IncludeExtensions
         var engine = fq.Engine;
 
         // 这一层的子型那一档同样在接链处建（编译期子型只有这一句有），缝出来的子行自己就进会话。
-        var node = engine.ThenIncludeMany<TProp>(fq.LastIncludeManyNode, navigation, static tracker => tracker.For<TProp>());
-        return new QuickSqlIncludableManyQuery<T, TProp>(engine, node);
+        var (next, node) = engine.ThenIncludeMany<TProp>(fq.LastIncludeManyNode, navigation, static tracker => tracker.For<TProp>());
+        return new QuickSqlIncludableManyQuery<T, TProp>(next, node);
     }
 
     /// <summary>在已有集合加载（IncludeMany / ThenIncludeMany）上给这一层的子实体再挂一根引用导航：
@@ -82,9 +82,9 @@ public static class IncludeExtensions
             throw new QuickSqlException(
                 $"ThenInclude 只能用在 QuickSql 的 IncludeMany/ThenIncludeMany 链式对象上。当前类型是 {query.GetType().Name}。");
 
-        fq.Engine.ThenInclude(fq.LastIncludeManyNode, navigation);
+        var (next, node) = fq.Engine.ThenInclude(fq.LastIncludeManyNode, navigation);
 
-        return fq;
+        return new QuickSqlIncludableManyQuery<T, TItem>(next, node);
     }
 
     /// <summary>给链上最后一层集合加载的子行点序：IncludeMany(r =&gt; r.Details).OrderByMany(d =&gt; d.Order)
@@ -103,9 +103,9 @@ public static class IncludeExtensions
             throw new QuickSqlException(
                 $"OrderByMany 只能用在 QuickSql 的 IncludeMany/ThenIncludeMany 链式对象上。当前类型是 {query.GetType().Name}。");
 
-        fq.Engine.OrderByMany(fq.LastIncludeManyNode, key, descending);
+        var (next, node) = fq.Engine.OrderByMany(fq.LastIncludeManyNode, key, descending);
 
-        return fq;
+        return new QuickSqlIncludableManyQuery<T, TItem>(next, node);
     }
 }
 
@@ -120,8 +120,9 @@ sealed class QuickSqlIncludableQuery<T, TProp>(QueryEngine engine, IncludeNode l
 }
 
 /// <summary>IIncludableCollectionQuery 的内部实现。携带最后一颗 IncludeManyNode，供 ThenIncludeMany
-/// 往下一层挂集合、ThenInclude 往旁边挂引用。与 QuickSqlIncludableQuery 的差别只在一颗：这一家不派生
-/// 新引擎，因为两档节点都挂在本颗集合节点的 Children 与 References 上，模型的清单里不添条目。</summary>
+/// 往下一层挂集合、ThenInclude 往旁边挂引用。每一颗接链口都派生新引擎并换节点副本（2026-11-30 起）：
+/// 三格清单（Children/References/Orderings）init-only，分叉出去的两条链不共享节点，
+/// 后接的那一层不会长进先分叉的那一份执行里。</summary>
 [RequiresUnreferencedCode(TranslationCost.Message)]
 [RequiresDynamicCode(TranslationCost.Message)]
 sealed class QuickSqlIncludableManyQuery<T, TItem>(QueryEngine engine, IncludeManyNode lastIncludeManyNode)

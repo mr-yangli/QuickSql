@@ -183,7 +183,7 @@ public sealed class InsertOrUpdateLayerTests
         // 非主键唯一键冲突因此不会覆盖已有行，同时仍是一句多值 INSERT。
         var settable = new[] { "CustomerName", "CustomerId", "Amount", "State", "CreatedAt", "PaidAt", "Note" };
         var assignments = string.Join(", ", settable.Select(static column =>
-            $"`{column}` = IF(`Id` = `fs`.`Id`, `fs`.`{column}`, `{column}`)"));
+            $"`{column}` = IF(`QuickSqlOrder`.`Id` = `fs`.`Id`, `fs`.`{column}`, `QuickSqlOrder`.`{column}`)"));
 
         Checks.Has("ON DUPLICATE KEY UPDATE " + assignments, text);
         Assert.Equal(7, Checks.Occurrences(text, " = IF("));

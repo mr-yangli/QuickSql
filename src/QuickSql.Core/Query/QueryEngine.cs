@@ -549,8 +549,11 @@ sealed partial class QueryEngine
     }
 
     /// <summary>在已有 Include 的基础上继续加载更深层导航。从指定父节点的实体契约中查找关系，
-    /// 新节点作为父节点的子节点加入树中。</summary>
-    internal IncludeNode ThenInclude(IncludeNode parent, LambdaExpression navigation)
+    /// 新节点作为父节点的子节点加入树中——加的是副本而不是原树：整片 Include 森林重建一份归新模型独占，
+    /// 父节点所在的那一条路径上挂新子节点，路径外的兄弟子树也深克隆（它们身上的 ColumnOffset 由编译器
+    /// 每次编译现写，共享节点会让两份不同形状的模型在并发编译时互相改偏移）。森林只有接链那一刻的
+    /// 几颗节点，这笔克隆钱付在链构建期而不是每行。返回新引擎与新子节点，链式对象从此携带副本。</summary>
+    internal (QueryEngine Engine, IncludeNode Node) ThenInclude(IncludeNode parent, LambdaExpression navigation)
     {
         var parentContract = parent.TargetTable.Contract
             ?? throw new QuickSqlException($"Include 的目标表 {parent.TargetTable.Alias} 没有实体契约。");
@@ -569,9 +572,40 @@ sealed partial class QueryEngine
             OnCondition = onCondition,
         };
 
-        parent.Children.Add(node);
+        var includes = new IncludeNode[Model.Includes.Count];
+        var found = false;
 
-        return node;
+        for (var i = 0; i < includes.Length; i++)
+            includes[i] = Rebuild(Model.Includes[i], parent, node, ref found);
+
+        if (!found)
+            throw new QuickSqlException(
+                $"ThenInclude 的父节点（{parent.NavigationMemberName}）不在当前查询的 Include 清单里：链式对象与查询对不上号。" +
+                "Include/ThenInclude 要在同一条链上接着点，不要拿另一条链的链式对象来续。");
+
+        return (Derive(Model with
+        {
+            Includes = includes,
+            Tables = WithTable(Model.Tables, node.TargetTable),
+        }), node);
+    }
+
+    /// <summary>沿根到 parent 的路径重建 Include 树：parent 的副本挂上新子节点，其余节点一律深克隆。
+    /// 没含有 parent 的那一棵也整份克隆（森林独占，见 ThenInclude 注释），found 只在命中的那一棵上置位。</summary>
+    static IncludeNode Rebuild(IncludeNode node, IncludeNode parent, IncludeNode child, ref bool found)
+    {
+        if (ReferenceEquals(node, parent))
+        {
+            found = true;
+            return node.WithChildren([.. node.Children, child]);
+        }
+
+        var children = new IncludeNode[node.Children.Count];
+
+        for (var i = 0; i < children.Length; i++)
+            children[i] = Rebuild(node.Children[i], parent, child, ref found);
+
+        return node.WithChildren(children);
     }
 
     /// <summary>将顶级 IncludeNode 加入模型（追加到 Includes 列表 + 追加目标表位）。
@@ -584,11 +618,6 @@ sealed partial class QueryEngine
             Includes = [.. Model.Includes, node],
             Tables = WithTable(Model.Tables, node.TargetTable),
         });
-
-    /// <summary>将 ThenInclude 的子节点的目标表位加入模型。节点已经在父节点的 Children 里，
-    /// 不需要再追加到 Includes 列表。</summary>
-    public QueryEngine AddIncludeTable(IncludeNode node)
-        => Derive(Model with { Tables = WithTable(Model.Tables, node.TargetTable) });
 
     static IReadOnlyList<TableRef> WithTable(IReadOnlyList<TableRef> tables, TableRef table)
     {
@@ -726,11 +755,12 @@ sealed partial class QueryEngine
         => Derive(Model with { IncludeManys = [.. Model.IncludeManys, node] });
 
     /// <summary>在已有集合节点上再挂一层集合导航（ThenIncludeMany）。父端是上一层刚缝出来的
-    /// 那一批子实体，所以这一档不需要表位、也不动模型——主查询 SQL 一个字符不变，
-    /// 多出来的只是执行层的一条 SELECT。判"这一层能不能挂"的是父节点子型的契约上有没有那根集合边。
-    /// 子型那一档的建档委托同样由泛型口给。</summary>
+    /// 那一批子实体，所以这一档不需要表位——主查询 SQL 一个字符不变，多出来的只是执行层的一条 SELECT。
+    /// 判"这一层能不能挂"的是父节点子型的契约上有没有那根集合边。子型那一档的建档委托同样由泛型口给。
+    /// 挂的是副本：整片 IncludeManys 森林重建归新模型独占（与 ThenInclude 同一纪律，2026-11-30），
+    /// 就地 Add 会让分叉出去的两条链共享父节点，后挂的那一层长进先分叉的那一份执行里。</summary>
     [RequiresUnreferencedCode("转调 NewIncludeManyNode（反射判集合元素型）。")]
-    internal IncludeManyNode ThenIncludeMany<TDetail>(
+    internal (QueryEngine Engine, IncludeManyNode Node) ThenIncludeMany<TDetail>(
         IncludeManyNode parent,
         LambdaExpression navigation,
         Func<ChangeTracker, ITypeTracker> childTrackerFactory
@@ -739,17 +769,26 @@ sealed partial class QueryEngine
         var parentContract = (Schemas ?? Orm.Schemas).Contract(parent.ChildType);
         var node = NewIncludeManyNode<TDetail>(parentContract, ExtractMemberName(navigation.Body), childTrackerFactory);
 
-        parent.Children.Add(node);
+        var roots = new IncludeManyNode[Model.IncludeManys.Count];
+        IncludeManyNode? hit = null;
 
-        return node;
+        for (var i = 0; i < roots.Length; i++)
+            roots[i] = RebuildMany(Model.IncludeManys[i], parent, p => p.With(children: [.. p.Children, node]), ref hit);
+
+        if (hit is null)
+            throw new QuickSqlException(
+                $"ThenIncludeMany 的父节点（{parent.NavigationMemberName}）不在当前查询的集合加载清单里：链式对象与查询对不上号。");
+
+        return (Derive(Model with { IncludeManys = roots }), node);
     }
 
     /// <summary>在已有集合节点上再挂一层引用导航（ThenInclude）。父端还是上一层刚缝出来的那批子实体，
-    /// 与 ThenIncludeMany 同一条纪律：不动模型、不发主查询的任何东西，节点记在本节点的 References 上，
+    /// 与 ThenIncludeMany 同一条纪律：不发主查询的任何东西，节点记在本节点的 References 上，
     /// 执行期另发一条 SELECT ... WHERE 目标.PK IN (那一批的 FK 值) 再逐只缝回——走的是 AsSplitQuery
     /// 那一档已有的那颗加载器，一条引用边在两条路上必须长成同一个答案。集合导航在这一档当场拒：
-    /// 按引用那一档发出去只缝得上集合里的最后一只，而"只少一只"这种错在结果里看不出形状。</summary>
-    internal IncludeNode ThenInclude(IncludeManyNode parent, LambdaExpression navigation)
+    /// 按引用那一档发出去只缝得上集合里的最后一只，而"只少一只"这种错在结果里看不出形状。
+    /// 返回新引擎与父节点的副本：链式对象携带的必须是新模型里的那一颗，再往下一层才挂得对地方。</summary>
+    internal (QueryEngine Engine, IncludeManyNode Node) ThenInclude(IncludeManyNode parent, LambdaExpression navigation)
     {
         var memberName = ExtractMemberName(navigation.Body);
         var parentContract = (Schemas ?? Orm.Schemas).Contract(parent.ChildType);
@@ -775,23 +814,59 @@ sealed partial class QueryEngine
             OnCondition = BuildJoinCondition(sourceTable, relationship, targetTable),
         };
 
-        parent.References.Add(node);
+        var roots = new IncludeManyNode[Model.IncludeManys.Count];
+        IncludeManyNode? hit = null;
 
-        return node;
+        for (var i = 0; i < roots.Length; i++)
+            roots[i] = RebuildMany(Model.IncludeManys[i], parent, p => p.With(references: [.. p.References, node]), ref hit);
+
+        if (hit is null)
+            throw new QuickSqlException(
+                $"ThenInclude 的父节点（{parent.NavigationMemberName}）不在当前查询的集合加载清单里：链式对象与查询对不上号。");
+
+        return (Derive(Model with { IncludeManys = roots }), hit);
     }
 
-    /// <summary>给链上最后一层集合节点的子行点序（OrderByMany）。动的是节点，不是模型：
-    /// 序记在这一层的 Orderings 上，主查询与模型的清单一个字符不变。认列在接上链的这一步就做完
-    /// （共用 Column 那颗三档咽喉）：排错列的代价是页面上"看着合理的错顺序"，没人会为此报修，
-    /// 所以它只能在这里响，不许拖到执行期。再点一次是整串替换——与契约上 OrderBy 之后再 OrderBy
-    /// 同一个 LINQ 口径，多列子行序是这格今天没给的射程。</summary>
-    public void OrderByMany(IncludeManyNode node, LambdaExpression key, bool descending)
+    /// <summary>给链上最后一层集合节点的子行点序（OrderByMany）。序记在这一层的 Orderings 上，
+    /// 主查询一个字符不变。认列在接上链的这一步就做完（共用 Column 那颗三档咽喉）：排错列的代价是
+    /// 页面上"看着合理的错顺序"，没人会为此报修，所以它只能在这里响，不许拖到执行期。
+    /// 再点一次是整串替换——与契约上 OrderBy 之后再 OrderBy 同一个 LINQ 口径，多列子行序是这格今天没给的射程。
+    /// 替换落在副本上（与 ThenIncludeMany 同一纪律）：就地 Clear/Add 会把先分叉的那一条链的序一起改掉。</summary>
+    public (QueryEngine Engine, IncludeManyNode Node) OrderByMany(IncludeManyNode node, LambdaExpression key, bool descending)
     {
         var contract = Orm.Schemas.Contract(node.ChildType);
         var column = Column(contract, ManyOrderMember(key));
+        var ordering = new IncludeManyOrdering(column, descending);
 
-        node.Orderings.Clear();
-        node.Orderings.Add(new IncludeManyOrdering(column, descending));
+        var roots = new IncludeManyNode[Model.IncludeManys.Count];
+        IncludeManyNode? hit = null;
+
+        for (var i = 0; i < roots.Length; i++)
+            roots[i] = RebuildMany(Model.IncludeManys[i], node, p => p.With(orderings: [ordering]), ref hit);
+
+        if (hit is null)
+            throw new QuickSqlException(
+                $"OrderByMany 的父节点（{node.NavigationMemberName}）不在当前查询的集合加载清单里：链式对象与查询对不上号。");
+
+        return (Derive(Model with { IncludeManys = roots }), hit);
+    }
+
+    /// <summary>沿根到 parent 的路径重建集合加载树：parent 的副本过一遍 transform（挂子节点/挂引用/换序），
+    /// 其余节点一律深克隆，hit 交回 parent 的副本。没含有 parent 的那一棵也整份克隆（森林独占）。</summary>
+    static IncludeManyNode RebuildMany(IncludeManyNode node, IncludeManyNode parent, Func<IncludeManyNode, IncludeManyNode> transform, ref IncludeManyNode? hit)
+    {
+        if (ReferenceEquals(node, parent))
+        {
+            hit = transform(node);
+            return hit;
+        }
+
+        var children = new IncludeManyNode[node.Children.Count];
+
+        for (var i = 0; i < children.Length; i++)
+            children[i] = RebuildMany(node.Children[i], parent, transform, ref hit);
+
+        return node.With(children: children);
     }
 
     /// <summary>子行序 key 的形态闸：只收子实体上的直接属性访问（允许值类型装箱那一层 Convert 壳）。
@@ -1026,10 +1101,12 @@ sealed partial class QueryEngine
 
     /// <summary>发射缓存：模型引用相等 + 过滤器版本相等即命中。链不可变、lambda 的值在算子时刻
     /// 已翻进 AST（ParameterValue），所以同一份模型的 AST 与 SQL 文本是定值——重复执行同一条链
-    /// （仓储持静态查询的经典形状）不再重付 Compile + SqlWriter + Emit。执行期变体（Capped/Paged/
-    /// Aggregate 的 with 模型）引用不同 → miss 重建并占槽；过滤器在册时 Effective 每次交新模型 →
-    /// 天然 miss，租户新鲜性不靠这里担保。单槽最后写入赢：变体与本体交替执行会互相顶掉，
-    /// 那是少数派形状，不为它加字典（每引擎一只缓存对象，链级分配纪律）。
+    /// （仓储持静态查询的经典形状）不再重付 Compile + SqlWriter + Emit。执行期变体（Capped/Any/
+    /// 无键 Aggregate）的派生模型由 VariantMemo 记忆成稳定引用（2026-11-30 P1），同一种变体重复执行
+    /// 自此命中；分页与带键聚合的模型仍每执行一新（页页不同 / 键 lambda 每翻一新），天然 miss。
+    /// 过滤器在册时 Effective 每次交新模型 → 天然 miss，租户新鲜性不靠这里担保。
+    /// 单槽最后写入赢：多种变体交替执行会互相顶掉，那是少数派形状，不为它加字典
+    /// （每引擎一只缓存对象，链级分配纪律）。
     /// 并发：良性竞态——两只线程同 miss 各建一份，Volatile 写后跳到的那只赢，输的那份被丢弃，
     /// 产物逐字相同（同模型同方言），不需要锁。AST 与 DialectSql 都是不可变 record，
     /// 执行段绑参数是 foreach 读、每执行新建 DbParameter，共享只读安全。</summary>
@@ -1039,6 +1116,38 @@ sealed partial class QueryEngine
 
     EffectiveCache? _effective;
     EmissionCache? _emission;
+
+    /// <summary>执行期变体的派生模型记忆（2026-11-30 P1）：帽（First/Single 的 Limit）、Any 探针、
+    /// 无键 Count/LongCount 这三族的派生模型只随 (变体种类, 行数) 变，与执行次数无关。不记忆的话每次
+    /// 执行 `Effective() with` 造新引用，发射缓存按引用判命中 ⇒ 持静态查询循环跑这些口每次全价
+    /// Compile+Emit。记忆按引擎一份、随过滤器版本失效；有过滤器在册时不记忆（闭包租户值每语句重翻
+    /// 是硬约束，§10.7），与 Effective 同一道闸。单槽最后写入赢：同一种变体重复执行命中，多种变体
+    /// 交替仍互相顶掉发射缓存（与单槽同一纪律）。并发良性竞态同 Effective：同 miss 各建一份、产物逐字相同。</summary>
+    sealed record VariantMemo(int FilterVersion, int Argument, QueryModel Model);
+
+    VariantMemo? _capped;
+    VariantMemo? _any;
+    VariantMemo? _count;
+    VariantMemo? _totalCount;
+
+    /// <summary>变体模型的取或派生：无过滤器在册且版本与参数都对上时交回记忆的那一份（稳定引用，
+    /// 发射缓存据此命中）；否则现派生并占槽。有过滤器在册时直派生不记忆——租户新鲜性优先于缓存。</summary>
+    QueryModel Variant(ref VariantMemo? slot, int argument, Func<QueryModel> derive)
+    {
+        if (Orm.Filters.HasAny)
+            return derive();
+
+        var version = Orm.Filters.Version;
+        var hit = Volatile.Read(ref slot);
+
+        if (hit is not null && hit.FilterVersion == version && hit.Argument == argument)
+            return hit.Model;
+
+        var model = derive();
+        Volatile.Write(ref slot, new VariantMemo(version, argument, model));
+
+        return model;
+    }
 
     DialectSql Build(QueryModel model, out SelectStatement ast)
     {
@@ -1054,7 +1163,7 @@ sealed partial class QueryEngine
         ast = Compile(model);
 
         var dialect = Orm.Provider.Dialect;
-        var writer = new SqlWriter(new(QueryCompiler.EstimateSqlLength(ast)), dialect.ParameterPrefix);
+        var writer = new SqlWriter(new(QueryCompiler.EstimateSqlLength(ast)), QueryCompiler.EstimateParameterCount(ast), dialect.ParameterPrefix);
         dialect.Emit(in ast, writer);
 
         var sql = new DialectSql(writer.ToSqlString(), writer.Parameters);
@@ -1141,7 +1250,7 @@ sealed partial class QueryEngine
 
         try
         {
-            return await Rows<TResult>(Effective() with { Limit = rows }, ct).ConfigureAwait(false);
+            return await Rows<TResult>(Variant(ref _capped, rows, () => Effective() with { Limit = rows }), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -1524,6 +1633,7 @@ sealed partial class QueryEngine
 
             var writer = new SqlWriter(
                 new StringBuilder(QueryCompiler.EstimateSqlLength(ast)),
+                QueryCompiler.EstimateParameterCount(ast),
                 dialect.ParameterPrefix);
             dialect.Emit(in ast, writer);
 
@@ -1755,7 +1865,11 @@ sealed partial class QueryEngine
 
         try
         {
-            var model = AggregateModel(Effective(), kind, key);
+            // 无键聚合（Count/LongCount）的计划是定值，派生模型记忆成稳定引用供发射缓存命中；
+            // 带键聚合的键 lambda 每次执行重翻成新 AST，记忆无益，照旧现派生。
+            var model = key is null
+                ? Variant(ref _count, (int) kind, () => AggregateModel(Effective(), kind, null))
+                : AggregateModel(Effective(), kind, key);
 
             // 聚合查询恒定返回一行（COUNT/SUM/MIN 都是如此），所以"零行"不是空结果而是实现或方言错误。
             // 报出来比给 default 好：给 0 会让一个漏了 GROUP BY 的聚合看起来像"确实没有数据"。
@@ -1789,12 +1903,12 @@ sealed partial class QueryEngine
 
         try
         {
-            var model = Effective() with
+            var model = Variant(ref _any, 0, () => Effective() with
             {
                 Plan = new ValueProjection(new InlineLiteral("1"), typeof(int)),
                 Ordering = [],
                 Limit = 1,
-            };
+            });
 
             // int? 那一档是判据本身：FirstAsync 对空集交回 default，只有可空型才分得开"没有行"与"值为 1 的那一行"。
             var row = await Orm.Ado.FirstAsync(Build(model, out _), Reader<int?>(model), Tag("any"), ct).ConfigureAwait(false);
@@ -1965,7 +2079,8 @@ sealed partial class QueryEngine
         if (options is { StripOrderingForCount: false })
             throw new QuickSqlException("StripOrderingForCount = false 会让 count 带上 ORDER BY，而 SQL Server 与 PG 血统的库对此直接报错（§5.12 的表）。没有一种库需要这个形态。");
 
-        var model = AggregateModel(source with { Offset = null, Limit = null }, AggregateKind.Count, key: null);
+        var model = Variant(ref _totalCount, 0,
+            () => AggregateModel(source with { Offset = null, Limit = null }, AggregateKind.Count, key: null));
 
         return await Orm.Ado.FirstAsync(Build(model, out _), Reader<int>(model), Tag("count"), ct).ConfigureAwait(false);
     }
@@ -2015,7 +2130,7 @@ sealed partial class QueryEngine
                     Where = predicate,
                 };
                 var dialect = orm.Provider.Dialect;
-                var writer = new SqlWriter(new(128), dialect.ParameterPrefix);
+                var writer = new SqlWriter(new(128), QueryCompiler.EstimateParameterCount(ast), dialect.ParameterPrefix);
                 dialect.Emit(in ast, writer);
                 sql = new DialectSql(writer.ToSqlString(), writer.Parameters);
             }

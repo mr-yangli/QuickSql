@@ -106,4 +106,5 @@ public sealed record UpsertColumns(
     IReadOnlyList<string> ValueOrder,
     IReadOnlyList<string> Settable,
     IReadOnlyList<string> Keys,
+    string Target,
     Func<string, string> Identifier);

@@ -90,7 +90,7 @@ static class QuickSqlDiagnostics
     /// <summary>与 QuickSql002 同一形状：现拼的消息与反射侧 EntityContractFactory 收尾那一格
     /// 同源（同一张值域表），所以两条路径拒的是同一批形状。</summary>
     public static readonly DiagnosticDescriptor DefaultValueNotLiteral = Define(
-        "QuickSql005", "默认值不是常量字面量档", DiagnosticSeverity.Error);
+        "QuickSql007", "默认值不是常量字面量档", DiagnosticSeverity.Error);
 
     /// <summary>不是错：G2 接得住，只是这一条路径上没有「编译期零反射」的待遇。</summary>
     public static readonly DiagnosticDescriptor NotGenerated = Define(

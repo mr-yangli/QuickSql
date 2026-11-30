@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq.Expressions;
+using QuickSql.Execution;
 using QuickSql.Materialization;
 using QuickSql.Metadata;
 using QuickSql.Write;
@@ -11,7 +12,9 @@ namespace QuickSql;
 /// 与库对账出新增/修改/删除三个桶，执行与否由调用方定。对账与执行是两句话：ToStorage 只发读、一个字节都不写，
 /// ExecuteCommandAsync 一口气全做，顺序固定删 → 改 → 增（唯一列换主的那类调用，先改后插会在旧值还在场上时
 /// 撞唯一约束，先摘后种没有这一格）。键的两档：不给 WhereColumns 用契约主键（复合主键天然支持），给了就按点名的
-/// 属性来；自增键"没填"（0/null）的行不查库直接进新增桶，清单里同一颗键出现两次当场拒。对账的形状要如实说：
+/// 属性来；自增键"没填"（0/null）的行不查库直接进新增桶，清单里同一颗键出现两次当场拒。
+/// ExecuteCommandAsync 在 Transactions 位在册且执行流无环境事务时把三段包进一条事务，中途失败整批回滚
+/// （判据与内核写路径同形，见 StorageResult.ExecuteCommandAsync）。对账的形状要如实说：
 /// 存在性判定按参数预算把键分块，每块发一句 OR 平铺的 SELECT、只投键列（不是 IN——多列键的行值 IN 没有可移植写法）；
 /// 删除桶要读整表才能回答"库里有而清单里没有的是谁"，大表先想清楚再开；清单为空而删除桶开着当场拒。</summary>
 /// <typeparam name="T">实体型。契约解析与键读口带反射税（G2 那一档），标注跟着入口走。</typeparam>
@@ -72,15 +75,36 @@ public sealed class StorageResult<T> where T : class
     /// <summary>库里有而清单里没有的那些行 —— 删除桶。没开  时恒空。</summary>
     public IReadOnlyList<T> DeleteList { get; }
 
-    /// <summary>一口气执行：删（若开）→ 改 → 增，返回三段受影响行数之和。</summary>
+    /// <summary>一口气执行：删（若开）→ 改 → 增，返回三段受影响行数之和。
+    /// 三桶行数合计 &gt; 1、provider 声明了 Transactions 位、执行流上没有环境事务时，三段包进一条事务
+    /// （与内核写路径同形：先判位、再判 ambient）——中途失败整批回滚，库里不留半批。
+    /// 行数是语句数的上界：合并档可能白包一句（多付两次往返），逐条档恰好；
+    /// 有环境事务时三段本就在它里面逐句 enlist，不另包；没有位时逐句 autocommit 直发，
+    /// 整批不原子（行为诚实条款全文在位注释）。单桶单行恰好一句，自身原子，不包。</summary>
     [RequiresUnreferencedCode("删除谓词按键位属性名建树，翻译的退路是编译表达式树。")]
     [RequiresDynamicCode("删除谓词翻译的退路是编译表达式树。")]
     public async Task<int> ExecuteCommandAsync(CancellationToken ct = default)
     {
-        var total = await ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        total += await ExecuteUpdateAsync(ct).ConfigureAwait(false);
-        total += await ExecuteInsertAsync(ct).ConfigureAwait(false);
-        return total;
+        async Task<int> SendAll()
+        {
+            var total = await ExecuteDeleteAsync(ct).ConfigureAwait(false);
+            total += await ExecuteUpdateAsync(ct).ConfigureAwait(false);
+            total += await ExecuteInsertAsync(ct).ConfigureAwait(false);
+            return total;
+        }
+
+        if (DeleteList.Count + UpdateList.Count + InsertList.Count > 1
+            && TransactionCapability.Declared(_orm.Provider)
+            && QuickSqlTransaction.For(_orm.Ado) is null)
+        {
+            using var tran = _orm.BeginTransaction(DataSourceRouting.ClusterOf(_orm.Schemas.Contract<T>().Table));
+
+            var total = await SendAll().ConfigureAwait(false);
+            tran.Commit();
+            return total;
+        }
+
+        return await SendAll().ConfigureAwait(false);
     }
 
     /// <summary>只执行新增桶（orm.InsertRange 那条链，含它的钩子感知 Auto 默认档）。</summary>
@@ -137,8 +161,9 @@ public sealed class StorageResult<T> where T : class
         return total;
     }
 
-    /// <summary>只执行删除桶：按键分块发 DELETE … WHERE (键=@a) OR …。跨块不是原子的（每句自己提交），
-    /// 要原子请自己包 orm.BeginTransaction。</summary>
+    /// <summary>只执行删除桶：按键分块发 DELETE … WHERE (键=@a) OR …。单独调用这一颗时跨块不原子
+    /// （每句自己提交）；<see cref="ExecuteCommandAsync"/> 入口在三桶行数 &gt; 1 且有位无 ambient 时包一条事务。
+    /// 单独调用又要原子请自己包 orm.BeginTransaction。</summary>
     [RequiresUnreferencedCode("删除谓词按键位属性名建树，翻译的退路是编译表达式树。")]
     [RequiresDynamicCode("删除谓词翻译的退路是编译表达式树。")]
     public async Task<int> ExecuteDeleteAsync(CancellationToken ct = default)

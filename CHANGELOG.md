@@ -8,6 +8,27 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
 > - 分档为 新增 / 变更 / 修复 / 移除；标 **破坏性** 的改动，消费方升级时要动代码。
 > - 版本日期取该版本在 NuGet 上可还原之日，不是提交日。
 
+## 未发布
+
+### 变更
+
+- **P1 性能批落地：读侧四项 + 写侧两项（变体记忆化、读侧参数表、DTO 零装箱、原生 SQL 形状缓存、SaveChanges 删除合批、同掩码 UPDATE 文本复用）**（2026-11-30，性能/低分配倡议）：六项均已静态核实后动手，BDN 分配见证（计时噪声 ±30–68% 不作判据，以 Alloc Ratio 为准）+ 离线册 1752 全绿 + SQLite 集成 299/0 失败/53 跳过。
+  - **P1-1 查询变体记忆化**：`QueryEngine` 的 `_capped/_any/_count/_totalCount` 四槽按 `ReferenceEquals(model)`+FilterVersion 记忆化，`Effective()` 在无过滤器时缓存基模型（§10.7 闭包新鲜度），同一链反复 First/Any/Count 不再每执行重建派生模型。
+  - **P1-2 读侧参数表**：`QueryCompiler.EstimateParameterCount` 递归 AST 精确数 ParameterValue 节点，四处读写器（Build/拆分批量读/LoadingFilter/TreeFirstSql）改走容量式 `ParameterTable`（零记录 struct 表）。见证 `ReadParamBench`（256 参 IN）：39.41→33.31 KB/op（Alloc Ratio 0.85，−15.4%），Gen0 4.82→4.07。
+  - **P1-3 DTO 投影零装箱**：`Materializer.Assemble<T>` 编译体改 `Func<DbDataReader, byte[], T>` 无状态、按形状缓存一次；probe 票移到每执行一颗的 `DtoRows` 包装闭包（与 EntityRows 同纪律，并发查询各持各的可变票），`ReadSlot` 按票走 typed arm、Boxed 才回 `ValueConverter`。**钉放宽（经用户裁决）**：`MaterializerCacheTests` 的「委托引用相等」改判「编译体引用相等」（反射读闭包 compiled 字段），「无状态共享」改判「每执行闭包重探」。见证 `DtoMaterializeBench`（1001 行三槽）：117.73→39.84 KB/op（Alloc Ratio 0.34，−66%），Gen0 14.40→4.64。
+  - **P1-4 原生 SQL 参数形状缓存**：`RawSql.ShapeOf` 按运行期 Type 缓存属性形状（GetProperties+滤索引器），值仍每执行 GetValue；RawCount/Usable 分存守住两颗不同报错。见证 `RawSqlBench`：536→488 B/op（Alloc Ratio 0.91，−9%），RawAdoTests 18/18。
+  - **P1-5 SaveChanges 删除合批**：`EntityTracker.WriteDeletesAsync` 在「无软删 ∶ 逐实体 SoftDeleteValues/时间不同、无并发令牌 ∶ 否则丢逐行冲突归因、单列主键 ∶ IN 装不下元组」三件齐备时，把摘掉的键按 `InListParameterBudget` 切成若干句 `WHERE 键 IN (…)`（复用 `DeleteBulkEngine` 同一条 `InExpression` 发射口）；任一不满足即整桶退回逐行 DELETE，软删/并发/复合键路径一字不改。见证：SQLite 真库集成 `Deleting_several_keyed_rows_collapses_into_one_in_statement`（3 行塌成 1 句且三行确删、留行者仍在），SQL Server 预算下 1000 颗单列键 → 1 句（`SaveChangesBatchBench.DeleteBatch`）。
+  - **P1-6 同掩码 UPDATE 文本复用**：`WriteSingularAsync` 在「无并发令牌 ∶ 摘掉 SET 的 Version+1 与 WHERE 逐行快照、无全局过滤器 ∶ WHERE 无参数尾巴、无 CudBuilding ∶ 整句改写钩子须逐句见真发射」三件齐备且桶 >1 行时，UPDATE 文本按首行发射一次取文、余行复用，逐行只填 `ParameterTable`（`binder.FactsOf` 直取事实，零 record）——省的是每行一遍 AST 走树 + 文本生成，往返数不变（`StatementCount` 不动）。**编号纪律纠偏**：scratch 用默认 `@p+序号`（跟踪器写链的 `StatementEmitter.Writer` 本就不传 `ParameterNamer`），首版误传 namer 致 SQLite 报「Must add @p0,@p1」，改回同形后绿。见证：SQLite 真库 `Same_shaped_changes_on_two_rows_collapse_into_one_merged_statement`（!SupportsJoinedWrites 走逐行路，值逐行落对）+ 全套 299 绿；省额与 `InsertEngine.WriteTextCache` 同一技术（那条已 BDN 见证 −32.5%）。
+  - **P1-8 UpdateBulkEngine 共享书写器**：`UpdateBulkEngine.Build` 的并档循环原先每行各 `new SqlWriter(new StringBuilder(256), …)` 再 `ToSqlString` + `text.Append` —— 每行白付一只 256 容量 StringBuilder（~512B char[] + 对象）+ 一只中间字符串 + 一次拷贝。改为一条命令一只共享书写器直接写进共享 `text`（编号仍长在共享 `ParameterTable` 上，故文本与占位符名逐字不变）。见证：离线 `BulkWriteLayerTests` 黄金文本钉（`UPDATE `×3、`@p23` 等）逐字过 + SQLite 299 绿；`UpdateRangeBench.UpdateRange1k` 稳态 12.07 MB/1000 行 op（Gen0 1640）。**A/B 未单跑**：省额是每行 ~1.3 KB 的确定性移除（StringBuilder+中间字符串），占该路总量约一成（该路大头是每行 AST record，非书写器），本会话未做 revert-测-复原的前后对照，需要精确 delta 可补跑。
+  - **P1-3 余项·RawRowReader 去 object 管线**：`RawRowReader.Plan` 原先每属性两只委托——`Func<DbDataReader,int,object>`（读口 `Expression.Convert(…, object)` 装箱）+ `Action<object,object?>`（`MemberAccessors.Setter` 拆箱赋值），每行每列白付一次 box+unbox（原生 SQL 报表出口，一句套循环跑几百次是常态）。改为每属性一只 `Action<T,DbDataReader,int>` 组合委托：`ValueConverter.Read<TProp>` 的 typed 结果经 `Expression.Assign` 直接落进 typed 属性，值不经 object。见证：`RawAdoTests` 那批对象装配用例（`An_object_row_is_assembled_by_name_not_by_position` 等，覆盖 decimal/int/string/null、大小写折叠、未匹配列留默认）逐字过 + 离线 1752、SQLite 299 绿；省额是每行每列一次 box+unbox 的确定性移除（未单跑 A/B）。
+  - **P1-3 余项·枚举双箱：经裁决按"设计即如此"结掉**（不再排期）。`ZeroBoxingTests` 明确钉住枚举走装箱门（`OrderState`/`OrderState?` → `ReadOps.Boxed`、`DirectRead.ArmFor` 必须 null），钉子理由是装箱门的 `Enum.ToObject(underlying, Convert.ToInt64(…))` 对任意/越界数值都稳，直读底层 cast 要另守这层；省额仅枚举列每行 ~24-32B。权衡后保留装箱门（详见 §8.2 附录与 notes）。
+  - **更正**：`HeldQueryBench` 原注「FirstHeld 224KB = Reader 每执行重建」证伪——实体 First 经 `QueryAsync` 缓冲全部驱动行（离线假驱动忽略 LIMIT 物化 1001 行是测试假象），ReadDelegate 本就走 GetOrAdd 缓存；两处误导注释已改。
+  - 余项（P1-4 Bind 摘前缀 Substring、P1-9 生成器增量、P2 机械清理）与 P0 批详见设计文档「附录：P1 性能批落地记录（2026-11-30）」。**P1-7（DetectChanges 哈希/脏位短路）与 P1-3 枚举双箱均经核实按"设计即如此"裁决结案、不再排期**——前者纯 POCO 无可观察变更信号、内容哈希跳过比较会静默丢 UPDATE；后者被 ZeroBoxingTests 明确钉死且装箱门的 `Enum.ToObject` 对越界数值更稳（见 §8.2）。
+
+### 修复
+
+- **MySQL upsert 的 `Id` 列歧义（1052）**（2026-11-30，跨 provider 活库验跑出）：`MySqlBulk.UpsertClause` 生成的 8.0.19+ 行别名句尾 `` `col` = IF(`Id` = `fs`.`Id`, `fs`.`col`, `col`) `` 里，判据与"保持原值"那一支用的是**裸** `Id`/`col`，而行别名 `fs` 也带同名列 → MySQL 报 `Column 'Id' in field list is ambiguous`，`UpdateRange(...).WithBulk(Upsert)` 与 `InsertOrUpdate` 在活库 MySQL 上整批失败。修法：`UpsertColumns` 增 `Target` 字段（内核按 `INSERT INTO` 实际写出的目标表标识符交下），MySqlBulk 把既有行那一侧的引用限定成 `` `表`.`列` ``（赋值左值仍留裸列名，MySQL 不允许限定左值）。PG 血统（`excluded`）与 SQLite 不受影响、忽略 `Target`。**离线金样此前钉的正是这句有歧义的文本**（`BulkWriteLayerTests`/`InsertOrUpdateLayerTests`/`MySqlDialectTests` 四处），已同步改为限定形。判据：离线 1752 全绿、活库 MySQL `BulkWritePathTests` 22/0（此前 5 红）。
+
 ## 11.0.0 — 2026-11-18
 
 ### 新增

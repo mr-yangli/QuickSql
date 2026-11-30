@@ -43,6 +43,14 @@ public sealed class SqlServerDialect(
         IReadOnlyList<ColumnContract> returning
     ) => keys.EmitReturning(writer, returning);
 
+    /// <summary>位取反 ~：T-SQL 有这颗一元运算符（int/bigint/bit 族）。</summary>
+    protected override void EmitBitwiseNot(SqlExpression operand, SqlWriter writer)
+    {
+        writer.Append("~(");
+        EmitExpression(operand, writer);
+        writer.Append(')');
+    }
+
     protected override void EmitPaging(SqlWriter writer, SelectStatement select)
     {
         if (select.Offset is null && select.Limit is null)

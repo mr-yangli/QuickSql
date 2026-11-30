@@ -284,14 +284,21 @@ public sealed partial class AdoExecutor
 
         await using var session = await OpenAsync(sql, tag, RouteIntent.Write, ct).ConfigureAwait(false);
 
+        return await NonQueryCoreAsync(session.Command, session.Route, sql, tag, started, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>非查询的执行 + 记账 + AOP 收尾那一段，连接来源不定：单句出口自己取还，
+    /// ExecuteBatchAsync 借一条连接逐句喂进来——两条路共用这一颗，AOP 链没有第二份实现。</summary>
+    async Task<int> NonQueryCoreAsync(DbCommand command, DataSourceRoute route, DialectSql sql, ExecutionTag tag, long started, CancellationToken ct)
+    {
         try
         {
-            var rows = await session.Command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            var rows = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
             // 写过就记账：这条流上这座集群之后的读一律落主库（复制延迟测不到，所以这一档只肯保守）。
-            MarkFlowWrite(session.Route.Cluster);
+            MarkFlowWrite(route.Cluster);
 
-            Succeeded(sql, tag, started, rows, session.Route);
+            Succeeded(sql, tag, started, rows, route);
             return rows;
         }
         catch (Exception ex)

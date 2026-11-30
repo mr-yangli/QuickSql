@@ -43,6 +43,14 @@ public class PostgreSqlDialect(
     protected override void EmitBooleanEquality(SqlWriter writer, bool value) =>
         writer.Append(value ? " IS TRUE" : " IS FALSE");
 
+    /// <summary>位取反 ~：PG 血统有这颗一元运算符（整型族）。</summary>
+    protected override void EmitBitwiseNot(SqlExpression operand, SqlWriter writer)
+    {
+        writer.Append("~(");
+        EmitExpression(operand, writer);
+        writer.Append(')');
+    }
+
     /// <summary>转交给 PostgreSqlKeys.EmitReturning：主键回填那一族在 T-SQL 归方言、在这一系归 IKeyStrategy，
     /// 因为它的形状与"怎么拿回自增值"是同一件事。间距由调用方补，这里只落地那一段。</summary>
     protected override void EmitReturning(

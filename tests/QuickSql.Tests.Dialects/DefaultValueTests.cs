@@ -19,7 +19,7 @@ namespace QuickSql.Tests.Dialects;
 ///
 /// <para><b>门禁半</b>：值域（常量字面量档）、类型相容（剥 Nullable 精确同型）、自增/主键不收 ——
 /// 三格都在 <c>EntityContractFactory</c> 收尾判，G1 ∶ G2 两侧共用一份；G1 侧生成期那半边
-/// （QuickSql005）另有 <see cref="GeneratorDiagnosticTests"/> 同族量具，这里不重复。</para>
+/// （QuickSql007）另有 <see cref="GeneratorDiagnosticTests"/> 同族量具，这里不重复。</para>
 ///
 /// <para><b>DDL 半</b>：DEFAULT 落在建表文本里，四家各一份黄金样本（SqlServer <c>N''</c> ∶
 /// MySQL 反斜杠转义 ∶ Kingbase <c>TRUE/FALSE</c> ∶ Dameng <c>1/0</c>）—— DDL 多一个括号就建不出表，

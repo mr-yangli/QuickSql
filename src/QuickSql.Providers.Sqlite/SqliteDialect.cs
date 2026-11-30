@@ -97,6 +97,14 @@ public sealed class SqliteDialect(
         IReadOnlyList<ColumnContract> returning
     ) => keys.EmitReturning(writer, returning);
 
+    /// <summary>位取反 ~：SQLite 有这颗一元运算符。</summary>
+    protected override void EmitBitwiseNot(SqlExpression operand, SqlWriter writer)
+    {
+        writer.Append("~(");
+        EmitExpression(operand, writer);
+        writer.Append(')');
+    }
+
     /// <summary>LIMIT n OFFSET m，与 PostgreSqlDialect 那一份逐字同形而差一颗哨兵：
     /// 那一家两支各自可缺省，本家光写 OFFSET 是语法错，所以有偏移而无上限时必须先落一颗 LIMIT -1。
     /// 哨兵取 InlineLiteral 而不是参数：写进文本的常数不参与绑定，而它不是用户给的任何数。

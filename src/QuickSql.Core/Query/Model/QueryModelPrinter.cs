@@ -160,6 +160,7 @@ static class QueryModelPrinter
             UnaryOperator.IsNotNull => "(" + Expr(u.Operand) + " IS NOT NULL)",
             UnaryOperator.IsTrue => "(" + Expr(u.Operand) + " = TRUE)",
             UnaryOperator.IsFalse => "(" + Expr(u.Operand) + " = FALSE)",
+            UnaryOperator.BitwiseNot => "~(" + Expr(u.Operand) + ")",
             _ => throw new UntranslatableExpressionException(u.Operator.ToString(), null),
         },
         FunctionExpression f => f.Template + "(" + Join(f.Arguments) + ')',

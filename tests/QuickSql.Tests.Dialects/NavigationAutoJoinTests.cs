@@ -343,6 +343,24 @@ public sealed class NavigationAutoJoinTests
         Checks.Has("WHERE [t2].[ManagerId] = @p0", sql);
     }
 
+    /// <summary>分叉不污染（2026-11-30 P0 修复批）：从同一条 Include 链分出去的两支 ThenInclude
+    /// 各长各的第二层，而分叉点那一份一个字符不多。修复前第二层就地 Add 进共享父节点的 Children，
+    /// 根那一份会跟着长出两张 LEFT JOIN——两份分叉还会把不同目标塞进同一个 tN 别名。</summary>
+    [Fact]
+    public void A_then_include_fork_leaves_the_branch_it_forked_from_untouched()
+    {
+        var root = orm().Select<SelfRef>().Include(s => s.Manager!);
+        var left = root.ThenInclude(m => m.Manager);
+        var right = root.ThenInclude(m => m.Manager);
+
+        Assert.Equal(1, Checks.Occurrences(root.ToSql(), "LEFT JOIN"));
+        Assert.Equal(2, Checks.Occurrences(left.ToSql(), "LEFT JOIN"));
+        Assert.Equal(2, Checks.Occurrences(right.ToSql(), "LEFT JOIN"));
+
+        Checks.Has("LEFT JOIN [QuickSqlSelfRef] AS [t2] ON [t1].[ManagerId] = [t2].[Id]", left.ToSql());
+        Checks.Has("LEFT JOIN [QuickSqlSelfRef] AS [t2] ON [t1].[ManagerId] = [t2].[Id]", right.ToSql());
+    }
+
     [Fact]
     public void An_included_edge_that_nobody_reads_lands_the_join_it_always_landed()
     {

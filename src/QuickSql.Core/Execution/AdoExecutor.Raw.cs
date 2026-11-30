@@ -1,6 +1,8 @@
 using System.Data.Common;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using QuickSql.Materialization;
+using QuickSql.Metadata;
 using QuickSql.Sql;
 
 namespace QuickSql.Execution;
@@ -51,13 +53,29 @@ public sealed partial class AdoExecutor
         => NonQueryAsync(ToRawSql(sql, args), RawSql.Tag, ct);
 
     /// <summary>一次调用发多句文本，共用一条连接与一次事务环境：语句之间不各自开连接。
-    /// 它不开事务——要把这一串包进事务请显式 BeginTransaction，因为"这一串是不是一个原子单位"只有 SQL 作者知道。</summary>
+    /// 它不开事务——要把这一串包进事务请显式 BeginTransaction，因为"这一串是不是一个原子单位"只有 SQL 作者知道。
+    /// 每句仍走完整的 AOP 链（BeforeExecute / Executed / Error），与单句 NonQueryAsync 同一颗收尾。</summary>
     public async Task ExecuteBatchAsync(IReadOnlyList<string> statements, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(statements);
 
+        if (statements.Count == 0)
+            return;
+
+        var tag = RawSql.Tag;
+
+        await using var rented = await RentAsync(tag, RouteIntent.Write, ct).ConfigureAwait(false);
+
         for (var i = 0; i < statements.Count; i++)
-            await NonQueryAsync(new DialectSql(statements[i], []), RawSql.Tag, ct).ConfigureAwait(false);
+        {
+            var sql = new DialectSql(statements[i], []);
+
+            BeforeExecute(sql, tag);
+
+            using var command = Prepare(rented.Connection, rented.Transaction, sql);
+
+            await NonQueryCoreAsync(command, rented.Route, sql, tag, Stopwatch.GetTimestamp(), ct).ConfigureAwait(false);
+        }
     }
 
     const string RawExitMessage = "原生 SQL 的行出口按运行期类型找属性并编译读写委托。";

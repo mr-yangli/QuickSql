@@ -207,7 +207,7 @@ public class Order
 
 - 没被生成器覆盖的实体（如没标 `[Table]`）走运行期反射兜底，行为一致，只多首用一次的解析成本；诊断 `QuickSql003`（Info）提示哪些实体没走 G1。
 - 被 Fluent 配置过的实体也走反射兜底。
-- 编译期诊断：`QuickSql001` 同层元数据互斥；`QuickSql002` 索引引用了未映射属性；`QuickSql004` 导航外键指向未映射属性；`QuickSql005` ClickHouse 跳过索引声明不完整。
+- 编译期诊断：`QuickSql001` 同层元数据互斥；`QuickSql002` 索引引用了未映射属性；`QuickSql004` 导航外键指向未映射属性；`QuickSql005` ClickHouse 跳过索引声明不完整；`QuickSql007` 默认值不是常量字面量档。
 - 生成器可选构建属性 `QuickSqlXmlDocComments=true`：把 `/// <summary>` 变成列/表备注。
 
 ## 7. 契约读取：不用连库就能看映射结果

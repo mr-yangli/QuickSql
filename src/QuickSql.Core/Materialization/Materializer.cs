@@ -66,6 +66,11 @@ public static class ValueConverter
         if (underlying == typeof(TimeOnly) && value is DateTime timeOnly)
             return (T)(object)TimeOnly.FromDateTime(timeOnly);
 
+        // Npgsql 的 time 列交回 TimeSpan 而不是 DateTime；TimeOnly 不是 IConvertible，
+        // 落兜底 ChangeType 必抛，这一臂接住那支来路。
+        if (underlying == typeof(TimeOnly) && value is TimeSpan timeOfDay)
+            return (T)(object)TimeOnly.FromTimeSpan(timeOfDay);
+
         if (underlying == typeof(TimeSpan) && value is not TimeSpan)
             return (T)(object)TimeSpan.FromTicks(Convert.ToInt64(value, CultureInfo.InvariantCulture));
 
@@ -173,14 +178,15 @@ public static class Materializer
                 // 同一处投影按参数各编一次——那正是要修的东西。
                 var key = new ReaderKey(typeof(T), projection);
 
-                if (DtoReaders.TryGetValue(key, out var cached))
-                    return (Func<DbDataReader, T>)cached;
+                if (!DtoReaders.TryGetValue(key, out var cached))
+                {
+                    cached = Assemble<T>(projection);
+                    DtoReaders[key] = cached;
+                }
 
-                var assembled = Assemble<T>(projection);
-
-                DtoReaders[key] = assembled;
-
-                return assembled;
+                // 编译体无状态（按票读），静态缓存跨并发查询共享；探测票挂在每执行一颗的闭包上
+                // （与 EntityRows 同一纪律），并发查询各持各的 probe 状态，不共用一份可变票。
+                return DtoRows((Func<DbDataReader, byte[], T>)cached, projection);
             }
 
             default:
@@ -367,9 +373,12 @@ public static class Materializer
         }
     }
 
-    /// <summary>DTO 读取委托的指纹缓存。进程级而不是挂在 QuickSqlOrm 上：委托与注册表、方言、连接串都无关，
+    /// <summary>DTO 编译体的指纹缓存。进程级而不是挂在 QuickSqlOrm 上：委托与注册表、方言、连接串都无关，
     /// 挂到实例上只会让每个 orm 各编译一份同一个形状。用 ConcurrentDictionary 是这条路径的性质决定的——
-    /// 形状随首次执行惰性出现，与"一次构建完再冻结"的容器规则不兼容。</summary>
+    /// 形状随首次执行惰性出现，与"一次构建完再冻结"的容器规则不兼容。
+    /// 缓存里存的是<b>无状态的按票读编译体</b> <c>Func&lt;DbDataReader, byte[], T&gt;</c>（票由外面喂），
+    /// 所以同一只编译体可跨并发查询共享；每执行一颗的 <see cref="DtoRows{T}"/> 闭包才持可变 probe 票，
+    /// 并发查询各持各的。编译贵、闭包贱，缓存只缓编译那一段。</summary>
     static readonly ConcurrentDictionary<ReaderKey, Delegate> DtoReaders = new();
 
     /// <summary>缓存键。相等判定与哈希都是手写的：record 自动生成那一版对数组字段比的是引用，
@@ -405,12 +414,51 @@ public static class Materializer
         }
     }
 
+    /// <summary>把按票读的编译体包成「每场次探一次」的 DTO 行读取器，与 <see cref="EntityRows{T}"/> 同一纪律：
+    /// 票据（每槽一颗读法编号）挂在闭包上、按 reader 引用判要不要重探，同一趟读里每行只多一次引用比较。
+    /// 编译体本身无状态、进 <see cref="DtoReaders"/> 静态缓存跨并发共享；这份可变 probe 状态每执行一颗，
+    /// 并发查询各持各的（要把同一只 Func 并发喂两只 reader，得先换成每场次一只对象，而不是在这里加锁）。</summary>
+    static Func<DbDataReader, T> DtoRows<T>(Func<DbDataReader, byte[], T> compiled, ObjectProjection projection)
+    {
+        DbDataReader? probed = null;
+        byte[] ops = [];
+        var slots = projection.Slots;
+
+        return reader =>
+        {
+            if (!ReferenceEquals(probed, reader))
+            {
+                probed = reader;
+                ops = new byte[slots.Count];
+
+                for (var i = 0; i < slots.Count; i++)
+                    ops[i] = ReadOps.Probe(reader, i, slots[i].MemberType);
+            }
+
+            return compiled(reader, ops);
+        };
+    }
+
+    /// <summary>DTO 槽位的取数口：与 <see cref="ScalarRows{T}"/> 逐字同形——有直读臂且票非装箱就走臂
+    /// （非空值类型先替臂问一次空值，守住「NULL → default」与装箱口同一口径），否则落 ValueConverter 装箱口。
+    /// 枚举/byte[]/DateOnly 那几族没有臂（票恒 Boxed），照旧走装箱口，这一格不改它们的读法。</summary>
+    static T ReadSlot<T>(DbDataReader reader, int ordinal, byte op)
+    {
+        if (op == ReadOps.Boxed)
+            return ValueConverter.Read<T>(reader, ordinal);
+
+        return ScalarArm<T>.GuardsNull && reader.IsDBNull(ordinal)
+            ? default!
+            : ScalarArm<T>.Read(reader, ordinal, op);
+    }
+
     [RequiresUnreferencedCode("按运行期 Type 找构造器与可写成员。")]
     [RequiresDynamicCode("编译装配 DTO 的表达式树。")]
-    static Func<DbDataReader, T> Assemble<T>(ObjectProjection projection)
+    static Func<DbDataReader, byte[], T> Assemble<T>(ObjectProjection projection)
     {
         var reader = Expression.Parameter(typeof(DbDataReader), "reader");
-        var read = typeof(ValueConverter).GetMethod(nameof(ValueConverter.Read), BindingFlags.Public | BindingFlags.Static, null, [typeof(DbDataReader), typeof(int)], null)!;
+        var ops = Expression.Parameter(typeof(byte[]), "ops");
+        var readSlot = typeof(Materializer).GetMethod(nameof(ReadSlot), BindingFlags.NonPublic | BindingFlags.Static)!;
 
         var locals = new List<ParameterExpression>();
         var slotValues = new List<Expression>();
@@ -423,8 +471,8 @@ public static class Materializer
 
             locals.Add(local);
             slotValues.Add(local);
-            body.Add(Expression.Assign(local, Expression.Call(read.MakeGenericMethod(slot.MemberType),
-                reader, Expression.Constant(i))));
+            body.Add(Expression.Assign(local, Expression.Call(readSlot.MakeGenericMethod(slot.MemberType),
+                reader, Expression.Constant(i), Expression.ArrayIndex(ops, Expression.Constant(i)))));
         }
 
         var result = Expression.Variable(projection.ResultType, "result");
@@ -483,6 +531,6 @@ public static class Materializer
         body.Add(Expression.Assign(result, creation));
         body.Add(projection.ResultType == typeof(T) ? result : (Expression)Expression.Convert(result, typeof(T)));
 
-        return Expression.Lambda<Func<DbDataReader, T>>(Expression.Block(locals, body), reader).CompileAotSafe();
+        return Expression.Lambda<Func<DbDataReader, byte[], T>>(Expression.Block(locals, body), reader, ops).CompileAotSafe();
     }
 }

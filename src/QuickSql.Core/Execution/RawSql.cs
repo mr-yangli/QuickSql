@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using QuickSql.Sql;
@@ -35,20 +36,17 @@ public static class RawSql
         if (args is CancellationToken token)
             throw CancellationTokenAsArgument(token);
 
-        var properties = args.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        var shape = ShapeOf(args.GetType());
 
-        if (properties.Length == 0)
+        if (shape.RawCount == 0)
             throw new QuickSqlException(
                 $"原生 SQL 的参数对象 {args.GetType().Name} 上没有公共实例属性：参数是从属性名取名字的，" +
                 "所以这里要么给一个匿名对象（new { id = 1 }），要么干脆不传参数。");
 
-        var parameters = new List<AdoParameter>(properties.Length);
+        var parameters = new List<AdoParameter>(shape.Usable.Length);
 
-        foreach (var property in properties)
+        foreach (var property in shape.Usable)
         {
-            if (property.GetIndexParameters().Length > 0)
-                continue;
-
             var value = property.GetValue(args);
 
             // 一颗 CancellationToken 躺在参数对象里，唯一可信的解释是"ct 传错了位置"：当参数绑出去，
@@ -68,6 +66,35 @@ public static class RawSql
 
         return new DialectSql(sql, parameters);
     }
+
+    /// <summary>参数对象的属性形状按运行期 Type 缓存：GetProperties 与「滤掉索引器」这两步反射扫描
+    /// 每执行重付一遍是纯浪费——匿名类型在同一处调用点是同一个运行期 Type，形状恒定。缓存里只存
+    /// 元数据（属性句柄与原始计数），值仍每执行 GetValue（值各不相同，缓存不得）。RawCount 与 Usable
+    /// 分开存是为了守住两颗不同的报错：「没有公共实例属性」与「只有索引器」消息不一样，合并会丢判据。</summary>
+    static readonly ConcurrentDictionary<Type, ArgsShape> Shapes = new();
+
+    [RequiresUnreferencedCode(ParameterMessage)]
+    static ArgsShape ShapeOf(Type type)
+    {
+        if (Shapes.TryGetValue(type, out var cached))
+            return cached;
+
+        var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        var usable = new List<PropertyInfo>(properties.Length);
+
+        foreach (var property in properties)
+        {
+            if (property.GetIndexParameters().Length == 0)
+                usable.Add(property);
+        }
+
+        var shape = new ArgsShape(properties.Length, [.. usable]);
+        Shapes[type] = shape;
+
+        return shape;
+    }
+
+    readonly record struct ArgsShape(int RawCount, PropertyInfo[] Usable);
 
     static QuickSqlException CancellationTokenAsArgument(CancellationToken token) => new(
         $"参数对象里出现了一颗 CancellationToken（{token.GetType().Name}）：那多半是把 ct 传到了 args 的位置上。" +

@@ -358,4 +358,122 @@ public sealed class QueryCompiler(IDbProvider provider)
 
         return total;
     }
+
+    /// <summary>给参数表（<see cref="ParameterTable"/>）的容量估计：数清这份 AST 发射时会登记几颗参数。
+    /// 与 <see cref="EstimateSqlLength"/> 同一纪律——只在发射缓存 miss 时走一遍，估准了 Entry[] 零扩容，
+    /// 估少只是沿倍增阶梯重拷宽 struct，两种都不改 SQL 文本。读侧热路径（发射 → 执行直绑 struct entry）
+    /// 不为每格物化 record，而容量给准正是这笔零 record 钱的前提：零容量起步的宽 struct 表倍增垃圾
+    /// 比窄引用表贵一个量级（ParameterTable 文档里的净室探针），所以这里宁可数准也不取粗。
+    /// 叶子（列、字面量、raw、星号）不带参数计 0；closed 层级的新表达式若漏接会落进 0 分支，
+    /// 与 EstimateSqlLength 不递归表达式同一取舍——容量估少不改文本，只多翻一倍。</summary>
+    public static int EstimateParameterCount(SelectStatement ast)
+    {
+        var count = 0;
+
+        foreach (var column in ast.Columns)
+            count += CountParameters(column.Node);
+
+        if (ast.From is { } from)
+            count += CountSourceParameters(from);
+
+        foreach (var join in ast.Joins)
+        {
+            count += CountSourceParameters(join.Source);
+            count += CountParameters(join.On);
+        }
+
+        count += CountParameters(ast.Where);
+
+        foreach (var group in ast.GroupBy)
+            count += CountParameters(group);
+
+        count += CountParameters(ast.Having);
+
+        foreach (var order in ast.OrderBy)
+            count += CountParameters(order.Node);
+
+        return count + CountParameters(ast.Offset) + CountParameters(ast.Limit);
+    }
+
+    static int CountSourceParameters(TableSource source) => source switch
+    {
+        SourceSubquery sub => EstimateParameterCount(sub.Query),
+        SourceDerived derived => EstimateParameterCount(derived.Query),
+        SourceUnion union => SumBranchParameters(union),
+        SourceRawText raw => raw.Parameters.Count,
+        SourceFunction function => CountList(function.Arguments),
+        SourceRows rows => CountRows(rows.Rows),
+        _ => 0,
+    };
+
+    static int SumBranchParameters(SourceUnion union)
+    {
+        var total = 0;
+
+        foreach (var branch in union.Branches)
+            total += EstimateParameterCount(branch);
+
+        return total;
+    }
+
+    static int CountRows(IReadOnlyList<IReadOnlyList<SqlExpression>> rows)
+    {
+        var total = 0;
+
+        foreach (var row in rows)
+            total += CountList(row);
+
+        return total;
+    }
+
+    static int CountParameters(SqlExpression? node) => node switch
+    {
+        null => 0,
+        ParameterValue => 1,
+        SqlBinaryExpression binary => CountParameters(binary.Left) + CountParameters(binary.Right),
+        SqlUnaryExpression unary => CountParameters(unary.Operand),
+        FunctionExpression function => CountList(function.Arguments),
+        RowNumberExpression rowNumber => CountList(rowNumber.PartitionBy) + CountOrders(rowNumber.OrderBy),
+        CastExpression cast => CountParameters(cast.Operand),
+        InExpression inExpression => CountParameters(inExpression.Target) + CountList(inExpression.Values)
+            + (inExpression.Subquery is { } subquery ? EstimateParameterCount(subquery) : 0),
+        ExistsExpression exists => EstimateParameterCount(exists.Query),
+        ScalarSubqueryExpression scalar => EstimateParameterCount(scalar.Query),
+        CaseExpression caseExpression => CountParameters(caseExpression.Operand) + CountWhens(caseExpression.Whens)
+            + CountParameters(caseExpression.Else),
+        _ => 0,
+    };
+
+    static int CountList(IReadOnlyList<SqlExpression>? nodes)
+    {
+        if (nodes is null)
+            return 0;
+
+        var total = 0;
+
+        foreach (var node in nodes)
+            total += CountParameters(node);
+
+        return total;
+    }
+
+    static int CountOrders(IReadOnlyList<OrderExpression> orders)
+    {
+        var total = 0;
+
+        foreach (var order in orders)
+            total += CountParameters(order.Node);
+
+        return total;
+    }
+
+    static int CountWhens(IReadOnlyList<WhenClause> whens)
+    {
+        var total = 0;
+
+        foreach (var when in whens)
+            total += CountParameters(when.When) + CountParameters(when.Then);
+
+        return total;
+    }
 }

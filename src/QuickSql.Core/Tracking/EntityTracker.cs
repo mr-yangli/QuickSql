@@ -1,4 +1,6 @@
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
+using System.Text;
 using QuickSql.Aop;
 using QuickSql.Execution;
 using QuickSql.Metadata;
@@ -1062,6 +1064,53 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
         var step = traces.Count;
         var affected = 0;
         string? first = null;
+        var filter = FilterPredicate();
+
+        // P1-6：同掩码桶内每行发的本就是同一句文本（SET 列固定、WHERE 键固定），逐行重走 AST+Emit 只换参数值。
+        // 复用把"文本逐行同形"逼成硬前提：无并发令牌（SET 无 Version+1、WHERE 无逐行快照比较，且 _appMaintainedTokens
+        // ⊆_tokens，故此门同时摘掉实体侧的 +1）、无全局过滤器（过滤器带参数会逐语句重编号，留在全量路）、
+        // 无 CudBuilding（整句改写钩子要逐句看见真发射，缓存绕开）。任一不满足即整桶退回下面那条逐行全量路，一字不改。
+        // 省的是每行一遍 AST 走树 + 文本生成（参数仍每行各填，值本就不同）；往返次数不变（一句一行，报告 StatementCount 不动）。
+        if (_tokens.Length == 0 && filter is null && _orm.Aop.CudBuilding is null && bucket.Rows.Count > 1)
+        {
+            var dialect = _orm.Provider.Dialect;
+            var binder = _orm.Provider.Values;
+            var text = UpdateSingularText(bucket);
+            var width = bucket.Ordinals.Length + _keyOrdinals.Length;
+
+            foreach (var row in bucket.Rows)
+            {
+                // 丢文本的书写器共享同一张参数表：编号纪律（NextParameterName）与缓存文本里的占位符同源。
+                // 不传 dialect.ParameterNamer——跟踪器这条写链的文本由 StatementEmitter.Writer 出，那用的是默认
+                // "@p"+序号（无 namer），scratch 必须同形，否则文本里是 @p0、参数表里却是 namer 给的别名的号。
+                var parameters = new ParameterTable(width);
+                var scratch = new SqlWriter(new StringBuilder(), parameters, dialect.ParameterPrefix);
+
+                for (var i = 0; i < row.Ordinals.Length; i++)
+                {
+                    var column = _columns[row.Ordinals[i]];
+                    var name = scratch.NextParameterName();
+
+                    scratch.AppendParameter(name, binder.FactsOf(name, row.Values[i], column), column);
+                }
+
+                for (var j = 0; j < _keyOrdinals.Length; j++)
+                {
+                    var column = _columns[_keyOrdinals[j]];
+                    var name = scratch.NextParameterName();
+
+                    scratch.AppendParameter(name, binder.FactsOf(name, row.Key[j], column), column);
+                }
+
+                // 与 InsertEngine 缓存路同一口径：CudBuilding 未订阅，只过 ParameterBinding，不过 ApplyCud。
+                var sql = StatementEmitter.ApplyBinding(_orm, new DialectSql(text, parameters), traces, ref step);
+
+                affected += await _orm.Ado.NonQueryAsync(sql, tag, ct).ConfigureAwait(false);
+                first ??= sql.Text;
+            }
+
+            return Operation(WriteOperation.Update, bucket.Rows.Count, affected, bucket.ColumnNames, first!);
+        }
 
         foreach (var row in bucket.Rows)
         {
@@ -1083,7 +1132,7 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
             {
                 Table = _table,
                 Sets = sets,
-                Where = WhereWithTokens(row.Key, row.Node.Snapshot),
+                Where = WhereWithTokens(row.Key, row.Node.Snapshot, filter),
             }, sets.Count + row.Key.Length, traces, ref step);
 
             var rows = await _orm.Ado.NonQueryAsync(sql, tag, ct).ConfigureAwait(false);
@@ -1091,7 +1140,7 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
             // 0 行 + 没有并发列：那一行不在了，行数进报告，不抛。
             // 0 行 + 有并发列 = 说不清是"别人改过"还是"行没了"，必须问一次，不能猜。
             if (rows == 0 && _tokens.Length > 0)
-                throw await ConflictAsync(row.Entity, row.Node.Snapshot, row.Key, "update", sql, ct).ConfigureAwait(false);
+                throw await ConflictAsync(row.Entity, row.Node.Snapshot, row.Key, "update", sql, filter, ct).ConfigureAwait(false);
 
             // 应用自维护的并发列：写成功后直接在实体上 +1。应用给值的那一族不 +1——实体手里已经是新值。
             foreach (var ordinal in _appMaintainedTokens)
@@ -1108,6 +1157,27 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
         return Operation(WriteOperation.Update, bucket.Rows.Count, affected, bucket.ColumnNames, first!);
     }
 
+    /// <summary>同掩码单行 UPDATE 的那一份文本，桶内逐行共用（只在复用条件成立时调，故不含令牌 +1、不含过滤器尾巴）。
+    /// 值不进文本（全是参数），所以拿桶里第一行搭 AST 与拿第 N 行搭出来逐字相同——发射一次、取文本、丢弃那次参数。
+    /// 与 UpdateEngine.Build 同一套发射口（Writer + dialect.Emit），编号纪律与逐行路一致。</summary>
+    string UpdateSingularText(Bucket bucket)
+    {
+        var first = bucket.Rows[0];
+
+        var ast = new UpdateStatement
+        {
+            Table = _table,
+            Sets = Sets(first),
+            Where = KeyPredicate(first.Key),
+        };
+
+        var writer = StatementEmitter.Writer(_orm.Provider.Dialect, StatementEmitter.EstimateLength(first.Ordinals.Length + _keyOrdinals.Length, _identifierChars));
+
+        _orm.Provider.Dialect.Emit(in ast, writer);
+
+        return writer.ToSqlString();
+    }
+
     /// <summary>合并档：一批"键 + 要写的值"作为一个字面行集参与连接（SourceRows），N 只实体一条语句。
     /// 块大小按参数预算那一式算，分母是每行参数数 = 键列 + 改动列（守卫与 ON 引的都是行集那一侧的列）。</summary>
     async Task<SaveChangesOp> WriteMergedAsync(Bucket bucket, List<HookTrace> traces, ExecutionTag tag, CancellationToken ct)
@@ -1118,6 +1188,12 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
         var rowsPerStatement = StatementEmitter.RowsPerStatement(budget, columns.Length);
         var sets = SetsOf(bucket);
         var where = ChangeGuard(bucket);
+
+        // 合并档的 WHERE 是变更守卫，过滤器同样追加在末尾（与单行档、批量链同形）。
+        var filter = FilterPredicate();
+        if (filter is not null)
+            where = new SqlBinaryExpression(BinaryOperator.And, where, filter);
+
         var on = KeyEquality();
         var rows = bucket.Rows;
         var statements = 0;
@@ -1255,7 +1331,9 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
         return names;
     }
 
-    /// <summary>删除：一句实体一句按主键的 DELETE。报告的 Columns 软删在册时交 SET 里点名的列，
+    /// <summary>删除：可合批时一句 WHERE 键 IN (…) 删整批（无软删 ∶ 逐实体 SoftDeleteValues/时间不同、
+    /// 无并发令牌 ∶ 否则丢逐行冲突归因、单列主键 ∶ IN 装不下元组，与 DeleteRange 同一条拒），
+    /// 否则一句实体一句按主键的 DELETE。报告的 Columns 软删在册时交 SET 里点名的列，
     /// 没在册时交空——语句里没有 SET，把主键列填进去会让人以为它能像 UPDATE 那样挑列；
     /// 口径是"这条语句自己点名了哪几列"，不是"这条链的名字叫 delete"。</summary>
     async Task<IReadOnlyList<SaveChangesOp>> WriteDeletesAsync(List<HookTrace> traces, CancellationToken ct)
@@ -1271,6 +1349,12 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
         var stamp = soft?.Stamp();
         // tag 只依赖表名与本会话，提到循环外，不在每条 DELETE 上新建一颗 ExecutionTag 外加一只一元数组。
         var deleteTag = new ExecutionTag("delete", [_contract.Table.Name], _cluster);
+        var filter = FilterPredicate();
+
+        // 合批资格：无软删（逐实体 SoftDeleteValues 与那颗时间不同）、无并发令牌（否则丢逐行冲突归因）、
+        // 单列主键（IN 清单装不下元组，与 DeleteRange 657 那一拒同源）。三件缺一即退回逐行原路，一行都不合。
+        var mergeable = soft is null && _tokens.Length == 0 && _keyOrdinals.Length == 1;
+        List<object?>? pendingKeys = null;
 
         foreach (var node in _order)
         {
@@ -1294,22 +1378,70 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
                     "一句按 0 / 空键写的 WHERE 只会命中 0 行，报告却照样说「0 行」——删除意图就这么静默丢了。" +
                     "库递出来的行本来就该有键；客户端给键的表请先把值填上再标删。");
 
-            var where = WhereWithTokens(key, node.Snapshot);
+            // 三件资格齐备：先把键值收进篮子，循环结束后按参数预算切成若干句 IN。两把尺（改键判定、空键判定）
+            // 在收篮之前逐行照过，与逐行路径一字不差——合批只省「每行一句」的语句数与发射，不省判据。
+            if (mergeable)
+            {
+                (pendingKeys ??= []).Add(key[0]);
+                continue;
+            }
+
+            var where = WhereWithTokens(key, node.Snapshot, filter);
             var ast = new DeleteStatement { Table = _table, Where = where };
             var sql = Emit(ast, soft?.Rewrite(_contract, _table, where, stamp, node.Entity, _orm.Aop.SoftDeleteValues), key.Length + _tokens.Length, traces, ref step);
 
             var affected = await _orm.Ado.NonQueryAsync(sql, deleteTag, ct).ConfigureAwait(false);
 
             // 删除的并发谓词同样取快照：意图是「删掉我读到的那一版」。这一档不回填任何东西——
-            // 语句成功就意味着行不在了。软删在册时 WHERE 仍是主键 + 并发列（软删不改条件），
-            // 0 行仍然只有"版本不匹配"与"行已经不在了"两种成因；刻意不往 WHERE 加"且尚未置位"那一支，
-            // 加了才需要"被挡住的行算不算一次并发冲突"那句裁决。
+            // 语句成功就意味着行不在了。软删行为本身不改条件（不加"且尚未置位"）；那一支若在场，
+            // 来自注册的全局过滤器（WhereWithTokens 末尾追加）。被过滤器挡住的行归「行已不在」
+            // （2026-11-30 裁决，§10.7）：无并发列时 0 行静默进报告，有并发列时补查带同一把过滤器。
             if (affected == 0 && _tokens.Length > 0)
-                throw await ConflictAsync((T) node.Entity, node.Snapshot, key, "delete", sql, ct).ConfigureAwait(false);
+                throw await ConflictAsync((T) node.Entity, node.Snapshot, key, "delete", sql, filter, ct).ConfigureAwait(false);
 
             rows += affected;
             statements++;
             first ??= sql.Text;
+        }
+
+        // 收篮的键在这里落地。只有一颗时仍发 WHERE 键 = @p（文本与旧逐行路径一致，比 IN 单值更短），
+        // 两颗以上才切成 IN；无并发令牌故不需逐行冲突归因，0 行按「行已不在」静默进报告（同一把尺）。
+        if (pendingKeys is { } keys)
+        {
+            var keyColumn = _columns[_keyOrdinals[0]];
+
+            if (keys.Count == 1)
+            {
+                SqlExpression equal = new SqlBinaryExpression(BinaryOperator.Equal, new ColumnExpression(_table, keyColumn), new ParameterValue(keys[0], keyColumn));
+                var where = filter is null ? equal : new SqlBinaryExpression(BinaryOperator.And, equal, filter);
+                var sql = Emit(new DeleteStatement { Table = _table, Where = where }, null, 1, traces, ref step);
+
+                rows += await _orm.Ado.NonQueryAsync(sql, deleteTag, ct).ConfigureAwait(false);
+                statements++;
+                first ??= sql.Text;
+            }
+            else
+            {
+                var budget = _orm.Provider.Bulk?.InListParameterBudget ?? StatementEmitter.ConservativeParameterBudget;
+                var width = StatementEmitter.RowsPerStatement(budget, 1);
+
+                for (var at = 0; at < keys.Count; at += width)
+                {
+                    var count = Math.Min(width, keys.Count - at);
+                    var values = new SqlExpression[count];
+
+                    for (var i = 0; i < count; i++)
+                        values[i] = new ParameterValue(keys[at + i], keyColumn);
+
+                    SqlExpression inKeys = new InExpression(new ColumnExpression(_table, keyColumn), values);
+                    var where = filter is null ? inKeys : new SqlBinaryExpression(BinaryOperator.And, inKeys, filter);
+                    var sql = Emit(new DeleteStatement { Table = _table, Where = where }, null, count, traces, ref step);
+
+                    rows += await _orm.Ado.NonQueryAsync(sql, deleteTag, ct).ConfigureAwait(false);
+                    statements++;
+                    first ??= sql.Text;
+                }
+            }
         }
 
         // 软删在册时那一格交的是 SET 里点名的列，没在册时交空（判据见方法注释）。
@@ -1621,15 +1753,26 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
         return where!;
     }
 
-    /// <summary>标识部分 ∧ 并发列。并发谓词是并进 AST 的 WHERE、在发射之前，不是往文本尾巴上接一句 AND：
+    /// <summary>标识部分 ∧ 并发列 ∧ 全局过滤器。并发谓词是并进 AST 的 WHERE、在发射之前，不是往文本尾巴上接一句 AND：
     /// UPDATE…OUTPUT…WHERE 与 UPDATE…SET…WHERE…RETURNING 两家的收尾位置不一样（T-SQL 的 OUTPUT 在 FROM 之前，
-    /// PG 系的 RETURNING 在整句之后），文本级追加必在其中一家写出语法错，参数编号也会跟着乱。</summary>
-    SqlExpression WhereWithTokens(object?[] key, object?[] snapshot)
+    /// PG 系的 RETURNING 在整句之后），文本级追加必在其中一家写出语法错，参数编号也会跟着乱。
+    /// 过滤器按注册序追加在末尾，与批量链 ApplyTo 同一形状（用户条件在前、过滤器在后）。</summary>
+    SqlExpression WhereWithTokens(object?[] key, object?[] snapshot, SqlExpression? filter)
     {
         var tokens = ConcurrencyPredicate(snapshot);
 
-        return tokens is null ? KeyPredicate(key) : new SqlBinaryExpression(BinaryOperator.And, KeyPredicate(key), tokens);
+        var where = tokens is null ? KeyPredicate(key) : new SqlBinaryExpression(BinaryOperator.And, KeyPredicate(key), tokens);
+
+        return filter is null ? where : new SqlBinaryExpression(BinaryOperator.And, where, filter);
     }
+
+    /// <summary>全局过滤器在 SaveChanges 写路的落点（§10.7 约束 1 的那一半，2026-11-30 裁决落地：
+    /// 被过滤器挡住的行算「行已不在」，不为 0 行开第三种成因）。每档译一次而不是每行译一次——
+    /// 谓词与行无关，逐行重翻会把翻译税乘上行数；闭包值在翻译那一刻取，与批量链每语句一次同纪律。</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2026",
+        Justification = "过滤器在册才走这一支：注册口 FilterRegistry.Add 本身带 RUC，宿主在注册那一趟已领过反射税；闭包求值退路 CompileAotSafe 在 AOT 下解释执行，不产生动态代码。")]
+    SqlExpression? FilterPredicate()
+        => _orm.Filters.HasAny ? _orm.Filters.PredicateFor(_table) : null;
 
     /// <summary>并发列的合取式，值取快照而不是实体当前值：这一句回答的是「我读到的那一版还在不在」，
     /// 拿当前值去比就是拿「我想写成的样子」当「我以为库里的样子」，那样的 WHERE 永远命中 0 行。</summary>
@@ -1680,11 +1823,12 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
     static object? Value(DbDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal);
 
     /// <summary>0 行那一条的成因分查："别人改过"与"这一行没了"在行数上一模一样，而处置相反
-    /// （前者要合并，后者通常丢弃意图），所以抛出前按主键补读一次。代价只付在冲突那一条上。</summary>
-    async Task<DbUpdateConcurrencyException> ConflictAsync(T entity, object?[] snapshot, object?[] key, string operation, DialectSql sql, CancellationToken ct)
+    /// （前者要合并，后者通常丢弃意图），所以抛出前按主键补读一次。代价只付在冲突那一条上。
+    /// 被过滤器挡住的行归「行已不在」那一种（2026-11-30 裁决）：补查带同一把过滤器，查不到就是查不到。</summary>
+    async Task<DbUpdateConcurrencyException> ConflictAsync(T entity, object?[] snapshot, object?[] key, string operation, DialectSql sql, SqlExpression? filter, CancellationToken ct)
     {
         var current = new Dictionary<string, object?>(_tokens.Length);
-        var database = await ReadTokensAsync(key, ct).ConfigureAwait(false);
+        var database = await ReadTokensAsync(key, filter, ct).ConfigureAwait(false);
         var lines = new string[_tokens.Length];
 
         for (var i = 0; i < _tokens.Length; i++)
@@ -1703,7 +1847,9 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
 
         return new DbUpdateConcurrencyException(
             $"{_contract.Table.Name} 的一句 {operation} 命中 0 行，而它带着并发列的谓词。" +
-            (database is null ? "按主键补查也没有这一行：它被删掉了。" : "并发列在库里的现值与快照不同：它被别人改过。") +
+            (database is null
+                ? (filter is not null ? "按主键补查也没有这一行：它被删掉了，或已不在全局过滤器的范围内。" : "按主键补查也没有这一行：它被删掉了。")
+                : "并发列在库里的现值与快照不同：它被别人改过。") +
             $"逐列：{string.Join("；", lines)}。" +
             $"最终执行的语句：{sql.Text}",
             entity, operation, sql.Text, current, databaseValues);
@@ -1721,15 +1867,20 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
 
     /// <summary>按主键补读那几列。只读并发列，不整行物化：整行刷新是 Refresh 那一格的活（未接线），
     /// 这里只要回答"这一行还在不在、那几列现在是什么"。这一条语句不过 CudBuilding 也不过参数钩子：
-    /// 它的 WHERE 必须与刚才那句的标识部分逐字同一把尺子，被改写钩子换成别的东西就答错了题。</summary>
-    async Task<object?[]?> ReadTokensAsync(object?[] key, CancellationToken ct)
+    /// 它的 WHERE 必须与刚才那句的标识部分逐字同一把尺子（含叠在末尾的全局过滤器），
+    /// 被改写钩子换成别的东西就答错了题。</summary>
+    async Task<object?[]?> ReadTokensAsync(object?[] key, SqlExpression? filter, CancellationToken ct)
     {
         var projections = new Projection[_tokens.Length];
 
         for (var i = 0; i < _tokens.Length; i++)
             projections[i] = new Projection(new ColumnExpression(_table, _columns[_tokens[i]]), null);
 
-        var select = new SelectStatement { Columns = projections, From = new SourceTable(_table), Where = KeyPredicate(key) };
+        var where = KeyPredicate(key);
+        if (filter is not null)
+            where = new SqlBinaryExpression(BinaryOperator.And, where, filter);
+
+        var select = new SelectStatement { Columns = projections, From = new SourceTable(_table), Where = where };
 
         var dialect = _orm.Provider.Dialect;
         var writer = StatementEmitter.Writer(dialect, StatementEmitter.EstimateLength(key.Length, _identifierChars));

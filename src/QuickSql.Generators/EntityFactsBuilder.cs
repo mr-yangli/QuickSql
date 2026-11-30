@@ -276,7 +276,7 @@ static class EntityFactsBuilder
     }
 
     /// <summary>默认值那一格的生成期半边：字面量档（string/bool/整型/浮点/decimal）把值原样带回去，
-    /// 其余档（生成器产不出字面量的对象、值域不要的 DateTime/byte[]/枚举）当场出 QuickSql005
+    /// 其余档（生成器产不出字面量的对象、值域不要的 DateTime/byte[]/枚举）当场出 QuickSql007
     /// 并照常生成其余各格——反射侧用同一张值域表拒，两侧的话术要点名同一个理由。</summary>
     static object? DefaultValueOf(
         IPropertySymbol property, IEnumerable<AttributeData> declared, BuildOutcome outcome, Location entityLocation)

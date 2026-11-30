@@ -425,6 +425,10 @@ public sealed class ExpressionTranslator(IDbProvider provider, IEntitySchemaRegi
         _ => throw new UntranslatableExpressionException(type.ToString(), "该运算符没有 SQL 对应"),
     };
 
+    static bool IsInteger(Type type) => Type.GetTypeCode(type) is
+        TypeCode.SByte or TypeCode.Byte or TypeCode.Int16 or TypeCode.UInt16
+        or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64;
+
     static SqlExpression Fold(BinaryOperator op, SqlExpression left, SqlExpression right)
     {
         // 保持 AND/OR 扁平右倾：否则 a && b && c 在链式（两次 Append）与 LINQ（一棵树）下
@@ -440,7 +444,19 @@ public sealed class ExpressionTranslator(IDbProvider provider, IEntitySchemaRegi
         switch (node.NodeType)
         {
             case ExpressionType.Not:
-                return new SqlUnaryExpression(UnaryOperator.Not, Booleanized(node.Operand, Visit(node.Operand, scope, hint)));
+                {
+                    // !bool 是逻辑非、~整型/枚举是位取反——同一颗 ExpressionType，两种运算符。
+                    // 不分流会把 ~Flags 发成 NOT：MySQL 下静默算错，SQL Server 下语法错。
+                    var operandType = Nullable.GetUnderlyingType(node.Operand.Type) ?? node.Operand.Type;
+
+                    if (operandType == typeof(bool))
+                        return new SqlUnaryExpression(UnaryOperator.Not, Booleanized(node.Operand, Visit(node.Operand, scope, hint)));
+
+                    if (operandType.IsEnum || IsInteger(operandType))
+                        return new SqlUnaryExpression(UnaryOperator.BitwiseNot, Visit(node.Operand, scope, hint));
+
+                    throw new UntranslatableExpressionException(node.ToString(), "Not 只接 bool（逻辑非）与整型/枚举（位取反）两种操作数。");
+                }
 
             case ExpressionType.Negate or ExpressionType.NegateChecked:
                 return new SqlUnaryExpression(UnaryOperator.Negate, Visit(node.Operand, scope, hint));

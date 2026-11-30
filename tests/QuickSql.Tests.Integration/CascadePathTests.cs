@@ -656,5 +656,134 @@ public sealed class CascadePathTests
         Assert.Null(stack.Lines!.Single(l => l.Name == slate("行四")).Material);
     }
 
+    /// <summary>分叉不污染（2026-11-30 P0 修复批）：集合链的三格接链口（ThenIncludeMany /
+    /// OrderByMany）都从同一条 IncludeMany 链分出去，分叉点那一份执行起来必须还是单层、无子行序。
+    /// 修复前三格都就地改共享节点：先建分叉再执行根，根会多发一条子查询、子 SELECT 还会带上
+    /// 别人点的 ORDER BY——主查询文本看不出来（这一档不改主查询），只有语句数与子句文本量得到。</summary>
+    [Fact]
+    public async Task Forks_of_a_collection_chain_leave_the_branch_they_forked_from_untouched()
+    {
+        Database.Ready();
+
+        EnsureTable(typeof(Rack));
+        EnsureTable(typeof(ShelfSlot));
+        EnsureTable(typeof(SlotHook));
+
+        await using var db = Session();
+        var rack = new Rack
+        {
+            Id = 0,
+            Label = slate("叉架"),
+            Slots =
+            [
+                new ShelfSlot { Bin = slate("叉位甲"), Hooks = [new SlotHook { Name = slate("叉钩甲") }] },
+                new ShelfSlot { Bin = slate("叉位乙"), Hooks = [new SlotHook { Name = slate("叉钩乙") }] },
+            ],
+        };
+
+        db.Add(rack);
+
+        await db.SaveChangesAsync(ct);
+
+        var rackId = rack.Id;
+        var sent = new List<string>();
+        var aop = new QuickSqlAop();
+
+        aop.Executing = e => sent.Add(e.Sql.Text);
+
+        var orm = Database.OrmWith(aop);
+        var flat = orm.Select<Rack>().Where(r => r.Id == rackId).IncludeMany(r => r.Slots!);
+
+        // 先建两支分叉，再执行根——污染正是在"建分叉"那一刻写进共享节点的。
+        var chained = flat.ThenIncludeMany(s => s.Hooks!);
+        var ordered = flat.OrderByMany(s => s.Id, descending: true);
+
+        var root = Assert.Single(await flat.ToListAsync(ct));
+
+        Assert.Equal(2, sent.Count);
+        Assert.All(root.Slots!, s => Assert.Null(s.Hooks));
+        Assert.DoesNotContain("ORDER BY", sent[1], StringComparison.OrdinalIgnoreCase);
+
+        sent.Clear();
+
+        var deep = Assert.Single(await chained.ToListAsync(ct));
+
+        Assert.Equal(3, sent.Count);
+        Assert.All(deep.Slots!, s => Assert.Single(s.Hooks!));
+
+        sent.Clear();
+
+        var sorted = Assert.Single(await ordered.ToListAsync(ct));
+
+        Assert.Equal(2, sent.Count);
+        Assert.Contains("ORDER BY", sent[1], StringComparison.OrdinalIgnoreCase);
+        Assert.True(sorted.Slots![0].Id > sorted.Slots![1].Id);
+
+        // 再执行根一次：两支分叉都执行过了，根仍是单层无顺——节点树按模型独占的那一笔账。
+        sent.Clear();
+
+        var again = Assert.Single(await flat.ToListAsync(ct));
+
+        Assert.Equal(2, sent.Count);
+        Assert.All(again.Slots!, s => Assert.Null(s.Hooks));
+        Assert.DoesNotContain("ORDER BY", sent[1], StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>分叉不污染的引用旁挂那一格：IncludeMany(…).ThenInclude(…) 从同一条链分出去，
+    /// 分叉点那一份执行起来只有两句、明细手里的物资留空；分叉那一支三句、物资缝得上。</summary>
+    [Fact]
+    public async Task A_reference_leg_fork_leaves_the_branch_it_forked_from_untouched()
+    {
+        Database.Ready();
+
+        EnsureTable(typeof(Pallet));
+        EnsureTable(typeof(PalletLine));
+        EnsureTable(typeof(Material));
+
+        await using var db = Session();
+        var material = new Material { Spec = slate("叉物资") };
+
+        db.Add(material);
+
+        await db.SaveChangesAsync(ct);
+
+        var pallet = new Pallet
+        {
+            Id = 0,
+            Label = slate("叉托盘"),
+            Lines =
+            [
+                new PalletLine { Name = slate("叉行一"), MaterialId = material.Id },
+                new PalletLine { Name = slate("叉行二"), MaterialId = material.Id },
+            ],
+        };
+
+        db.Add(pallet);
+
+        await db.SaveChangesAsync(ct);
+
+        var palletId = pallet.Id;
+        var sent = new List<string>();
+        var aop = new QuickSqlAop();
+
+        aop.Executing = e => sent.Add(e.Sql.Text);
+
+        var orm = Database.OrmWith(aop);
+        var flat = orm.Select<Pallet>().Where(p => p.Id == palletId).IncludeMany(p => p.Lines!);
+        var leg = flat.ThenInclude(l => l.Material);
+
+        var root = Assert.Single(await flat.ToListAsync(ct));
+
+        Assert.Equal(2, sent.Count);
+        Assert.All(root.Lines!, l => Assert.Null(l.Material));
+
+        sent.Clear();
+
+        var loaded = Assert.Single(await leg.ToListAsync(ct));
+
+        Assert.Equal(3, sent.Count);
+        Assert.All(loaded.Lines!, l => Assert.Equal(slate("叉物资"), l.Material?.Spec));
+    }
+
     static void EnsureTable(Type clrType) => Database.EnsureTable(clrType);
 }

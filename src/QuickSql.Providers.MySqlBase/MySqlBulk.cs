@@ -72,9 +72,11 @@ public sealed class MySqlBulk : IBulkStrategy
         builder.Append(") ON DUPLICATE KEY UPDATE ");
 
         // 合法 UpsertColumns 至少有一颗主键；公开链建链时已拒绝无主键实体。
+        // 赋值左值必须裸列名（MySQL 不允许限定），右侧既有行用 Target 限定：行别名 fs 也带 Id，
+        // 裸 Id 在此歧义（1052），既有那一侧要写成 `表`.`Id`。
         if (columns.Settable.Count == 0)
         {
-            builder.Append(columns.Keys[0]).Append(" = ").Append(columns.Keys[0]);
+            builder.Append(columns.Keys[0]).Append(" = ").Append(columns.Target).Append('.').Append(columns.Keys[0]);
             return builder.ToString();
         }
 
@@ -85,7 +87,7 @@ public sealed class MySqlBulk : IBulkStrategy
             if (key > 0)
                 primaryKeyMatch.Append(" AND ");
 
-            primaryKeyMatch.Append(columns.Keys[key]).Append(" = ").Append(alias).Append('.').Append(columns.Keys[key]);
+            primaryKeyMatch.Append(columns.Target).Append('.').Append(columns.Keys[key]).Append(" = ").Append(alias).Append('.').Append(columns.Keys[key]);
         }
 
         for (var column = 0; column < columns.Settable.Count; column++)
@@ -100,7 +102,7 @@ public sealed class MySqlBulk : IBulkStrategy
                 .Append(", ")
                 .Append(alias).Append('.').Append(columns.Settable[column])
                 .Append(", ")
-                .Append(columns.Settable[column])
+                .Append(columns.Target).Append('.').Append(columns.Settable[column])
                 .Append(')');
         }
 

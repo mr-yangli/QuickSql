@@ -54,8 +54,11 @@ public static class RawRowReader
     {
         public string[] Names { get; }
 
-        readonly Func<DbDataReader, int, object>[] readers;
-        readonly Action<object, object?>[] setters;
+        // P1-3 余项：一只委托 = 一颗属性的「按序号读 + 直接赋」，值从 ValueConverter.Read<TProp> 出来
+        // 直接落进 typed 属性，不过 object。旧形状是 Func<…,object>（读口装箱）+ Action<object,object?>
+        // （MemberAccessors.Setter 拆箱赋值），每行每列白付一次 box+unbox；报表出口一句 SQL 套循环跑几百次，
+        // 这笔按行×列涨。合成一只 typed 委托后两半都没了。
+        readonly Action<T, DbDataReader, int>[] columnSetters;
         readonly Func<T> factory;
 
         [RequiresUnreferencedCode("按运行期类型找无参构造与公共可写属性。")]
@@ -79,11 +82,7 @@ public static class RawRowReader
                     "要么给属性加公共 setter，要么走低层口自己给 Func<DbDataReader, T>。");
 
             Names = [.. properties.Select(p => p.Name)];
-            readers = [.. properties.Select(BoxedColumnReader)];
-            setters = [.. properties.Select(p => MemberAccessors.Setter(
-                type, p.Name,
-                $"{type.Name} 上没有属性 {p.Name}（刚在册，不该走到这里）",
-                $"{type.Name}.{p.Name} 没有公共写口"))];
+            columnSetters = [.. properties.Select(ColumnSetter)];
             factory = Expression.Lambda<Func<T>>(Expression.New(constructor)).CompileAotSafe();
         }
 
@@ -97,7 +96,7 @@ public static class RawRowReader
             for (var i = 0; i < ordinals.Length; i++)
             {
                 if (ordinals[i] >= 0)
-                    setters[i](row!, readers[i](reader, ordinals[i]));
+                    columnSetters[i](row, reader, ordinals[i]);
             }
 
             return row;
@@ -131,23 +130,35 @@ public static class RawRowReader
                     $"结果集是 [{string.Join("、", columns)}]，属性是 [{string.Join("、", Names)}]。" +
                     "整行默认值的对象不是结果，它只是一句选错了列名的 SQL。");
         }
-    }
 
-    /// <summary>一颗属性的「按序号读并装箱」委托：ValueConverter.Read&lt;声明类型&gt; 的泛型实例在建计划时
-    /// 闭一次、编译成委托，之后每行不再问类型。</summary>
-    [RequiresDynamicCode("把 ValueConverter.Read<TProp> 闭成按序号取值的委托。")]
-    static Func<DbDataReader, int, object> BoxedColumnReader(PropertyInfo property)
-    {
-        var read = typeof(ValueConverter)
-            .GetMethod(nameof(ValueConverter.Read), BindingFlags.Public | BindingFlags.Static)!
-            .MakeGenericMethod(property.PropertyType);
+        /// <summary>一颗属性的「按序号读 + 直接赋」委托：读口（<c>ValueConverter.Read&lt;TProp&gt;</c>）与
+        /// 写口（typed 属性赋值）在同一棵表达式树里合成一只 <c>Action&lt;T, DbDataReader, int&gt;</c>，
+        /// 值从读口出来直接落进属性、不经 object。泛型实例在建计划时闭一次、编译成委托，之后每行不再问类型。
+        /// 属性来自 <c>GetProperties(Public|Instance)</c> 且已滤 <c>CanWrite</c>，故 <c>Expression.Property</c>
+        /// 的赋值口必然存在且可及；<c>Assign</c> 两侧同为 <c>property.PropertyType</c>，无隐式加宽。</summary>
+        [RequiresDynamicCode("把 ValueConverter.Read<TProp> 与属性赋值合成一只 typed 委托。")]
+        static Action<T, DbDataReader, int> ColumnSetter(PropertyInfo property)
+        {
+            // 公共写口那道闸照旧（旧形状由 MemberAccessors.Setter 的 GetSetMethod() ?? throw 把守）：
+            // CanWrite 对「公共 get + 私有 set」也为真，而 Expression.Assign 会照私有 setter 赋值/或在
+            // 编译期给出看不懂的错——两者都不是那句可行动的「没有公共写口」。合成委托前先复现这道判据。
+            if (property.GetSetMethod() is null)
+                throw new QuickSqlException($"{typeof(T).Name}.{property.Name} 没有公共写口：原生 SQL 的行出口只能装配「无参构造 + 公共可写属性」的形状。");
 
-        var reader = Expression.Parameter(typeof(DbDataReader), "reader");
-        var ordinal = Expression.Parameter(typeof(int), "ordinal");
+            var read = typeof(ValueConverter)
+                .GetMethod(nameof(ValueConverter.Read), BindingFlags.Public | BindingFlags.Static)!
+                .MakeGenericMethod(property.PropertyType);
 
-        return Expression.Lambda<Func<DbDataReader, int, object>>(
-            Expression.Convert(Expression.Call(read, reader, ordinal), typeof(object)),
-            reader, ordinal).CompileAotSafe();
+            var entity = Expression.Parameter(typeof(T), "entity");
+            var reader = Expression.Parameter(typeof(DbDataReader), "reader");
+            var ordinal = Expression.Parameter(typeof(int), "ordinal");
+
+            var assign = Expression.Assign(
+                Expression.Property(entity, property),
+                Expression.Call(read, reader, ordinal));
+
+            return Expression.Lambda<Action<T, DbDataReader, int>>(assign, entity, reader, ordinal).CompileAotSafe();
+        }
     }
 
     /// <summary>一列能装下的 CLR 形状：ContractResolver 那份可映射判定的同一闭合集合，多加一颗 byte[]

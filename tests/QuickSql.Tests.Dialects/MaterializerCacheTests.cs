@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Reflection;
 using QuickSql.Materialization;
 using QuickSql.Query.Model;
 using QuickSql.Schema;
@@ -11,9 +12,12 @@ namespace QuickSql.Tests.Dialects;
 
 /// <summary>§12.7 C 第一条：DTO 投影的读取器<b>编译一次</b>而不是每次执行一次。
 ///
-/// <para>判据是<b>委托引用相等</b>。未命中必然走到 <c>Expression.Lambda(...).Compile()</c>，
-/// 而那一定产出一只新的委托，所以"两次拿到同一个引用"就是"命中了缓存"的充分可观察证据 ——
-/// 不必为了测试在 <c>Materializer</c> 上开一个编译计数器口（那种口一旦有了，就会开始被别处消费）。</para>
+/// <para>判据是<b>编译体引用相等</b>（2026-11-30 P1-3 起）。DTO 改走零装箱票后，probe 票挂在每执行一颗的
+/// 包装闭包上（与 EntityRows 同纪律，并发查询各持各的可变票），包装委托本身不再跨执行共用；
+/// 真正缓存的是无状态的按票读编译体 <c>Func&lt;DbDataReader, byte[], T&gt;</c>。未命中必然走到
+/// <c>Expression.Lambda(...).Compile()</c> 产出一只新编译体，所以"两颗包装闭包捕获同一只编译体"就是
+/// "命中了缓存"的充分可观察证据（反射读闭包的 compiled 字段）——仍不必为了测试在 <c>Materializer</c>
+/// 上开一个编译计数器口（那种口一旦有了，就会开始被别处消费）。</para>
 ///
 /// <para>形状是手搭的 <see cref="ObjectProjection"/>，不经过 <c>ProjectionTranslator</c>：
 /// 翻译器产出什么形状由 §13.11 那批用例钉，这里要钉的是"物化层把什么认作同一个形状"，
@@ -64,8 +68,28 @@ public sealed class MaterializerCacheTests
         var first = Materializer.Create<Row3>(Dto<Row3>(true, TripleShape), Registry);
         var second = Materializer.Create<Row3>(Dto<Row3>(true, TripleShape), Registry);
 
-        Assert.True(ReferenceEquals(first, second),
-            "同一个 DTO 形状拿到了两只不同的委托：装配仍然每次执行编一遍（§12.7 C 第一条）。");
+        // 2026-11-30 P1-3：DTO 改走零装箱票，probe 票挂在每执行一颗的闭包上（与 EntityRows 同纪律），
+        // 所以包装委托每执行各一颗、引用不等；缓存的是无状态编译体，两颗闭包捕获的 compiled 必须是同一只
+        // ——「编译一次」的可观察证据从包装委托引用相等移到了编译体引用相等（仍不开编译计数器口）。
+        Assert.False(ReferenceEquals(first, second),
+            "DTO 包装委托应每执行一颗（probe 票各持各的，并发查询不共用可变状态），不该跨执行共用同一只。");
+
+        Assert.Same(CompiledBody(first), CompiledBody(second));
+    }
+
+    /// <summary>取包装闭包捕获的那只无状态编译体（DtoRows 的 compiled 参数）。同一形状的两颗包装闭包
+    /// 必须捕获同一只编译体，这才是「编译一次」的证据；按委托类型认闭包字段（不靠字段名），
+    /// 反射读的是闭包字段，不是给 Materializer 开计数器口。</summary>
+    static object CompiledBody<T>(Func<DbDataReader, T> wrapper)
+    {
+        var bodyType = typeof(Func<,,>).MakeGenericType(typeof(DbDataReader), typeof(byte[]), typeof(T));
+        var closure = wrapper.Target!;
+
+        var field = closure.GetType()
+            .GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .Single(f => f.FieldType == bodyType);
+
+        return field.GetValue(closure)!;
     }
 
     [Fact]
@@ -122,12 +146,11 @@ public sealed class MaterializerCacheTests
     {
         var reader = Materializer.Create<Row3>(Dto<Row3>(true, TripleShape), Registry);
 
-        Assert.Same(reader, Materializer.Create<Row3>(Dto<Row3>(true, TripleShape), Registry));
-
         var first = Materialize(reader, TripleRow);
         var second = Materialize(reader, ((Type) typeof(int), 4_001), (typeof(string), "city-b"), (typeof(decimal), 0.0001m));
 
-        // 同一只缓存委托跑两个结果集：它必须无状态，唯一的"状态"是编译进去的列序号与类型。
+        // 同一只包装闭包跑两个结果集：probe 票按 reader 引用重探（每场次一次），编译体无状态、只认列序号与类型。
+        // 换一只 reader 就重探一张票，所以两个结果集各按各的驱动交回型读，互不串味。
         Assert.Equal((7, "city-a", 1.25m), (first.Id, first.City, first.Amount));
         Assert.Equal((4_001, "city-b", 0.0001m), (second.Id, second.City, second.Amount));
     }

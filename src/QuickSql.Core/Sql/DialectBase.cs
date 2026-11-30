@@ -930,8 +930,17 @@ public abstract class DialectBase(IdentifierPolicy identifiers, IValueBinder val
                 EmitComparisonOperand(unary.Operand, writer);
                 EmitBooleanEquality(writer, value: false);
                 break;
+
+            case UnaryOperator.BitwiseNot:
+                EmitBitwiseNot(unary.Operand, writer);
+                break;
         }
     }
+
+    /// <summary>位取反（~）不是每家都有这颗一元运算符：Oracle 血统只有 BITAND 一族、没有 ~。
+    /// 基类宁可抛也不发成逻辑 NOT（那是静默算错）；有的家覆写发 ~，实测过一家开一家。</summary>
+    protected virtual void EmitBitwiseNot(SqlExpression operand, SqlWriter writer)
+        => throw new QuickSqlException($"{Kind} 没有位取反（~）运算符的发射口：这一家的 SQL 没有 ~ 一元运算符（或未实测）。宁可报错也不能发成逻辑 NOT——那是静默算错。");
 
     /// <summary>PG 系有 IS TRUE，T-SQL 与 Oracle 系没有，只能比 = 1 / = 0；
     /// 可空列上 = 0 匹配不到 NULL，是那一类事故的发生地，所以覆写点留在这里。</summary>

@@ -76,6 +76,10 @@ public sealed class ParameterTable : IReadOnlyList<AdoParameter>
             Array.Resize(ref _entries, Math.Max(4, _entries.Length * 2));
 
         _entries[_count++] = entry;
+
+        // 物化后再追加（钩子改参一类来路）不能让索引器/枚举交回短一截的旧快照；
+        // 作废重建成下一次首读的事，与懒物化同一纪律。
+        Interlocked.Exchange(ref _materialized, null);
     }
 
     AdoParameter[] Materialize()

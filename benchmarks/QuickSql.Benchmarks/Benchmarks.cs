@@ -1,9 +1,19 @@
 using System.Data;
+using System.Data.Common;
+using System.Reflection;
+using System.Text;
 using BenchmarkDotNet.Attributes;
 using Dapper;
 using QuickSql.Benchmarks.Offline;
+using QuickSql.Execution;
+using QuickSql.Materialization;
 using QuickSql.Metadata;
+using QuickSql.Query;
+using QuickSql.Query.Model;
 using QuickSql.Schema;
+using QuickSql.Sql;
+using QuickSql.Sql.Ast;
+using QuickSql.Write;
 
 namespace QuickSql.Benchmarks;
 
@@ -114,6 +124,196 @@ public class SqlBuildBench : BenchBase
     public string One() => _one();
 }
 
+/// <summary>持静态查询重复执行变体口（2026-11-30 P1 发射缓存变体记忆的见证）。链在 setup 里搭好持住，
+/// 量的是「同一条链循环跑 First/Count/Any」每次执行的开销。变体模型记忆落地后，同一种变体重复执行
+/// 命中发射缓存，Compile+SqlWriter+Emit 整段跳过——<see cref="CountHeld"/>/<see cref="AnyHeld"/> 的分配列
+/// 只剩异步机器与读一个 int（≈1.7 KB），对照臂 <see cref="FirstFreshChain"/> 每次重建链永远 miss 付全价
+/// （≈244 KB），两臂差就是「每次执行重付 Compile+Emit」那笔税。
+/// <para><b>FirstHeld 那一行不是 P1-1 的反证，也不是「读委托每执行重建」</b>（2026-11-30 核实更正）：
+/// 实体 First 走 CappedAsync(1) → Rows → QueryAsync，把驱动交回的<b>每一行</b>都物化进 List；离线假驱动
+/// 不认 SQL 的 LIMIT，于是 1001 行整批物化（≈224 KB），这是假结果集的产物，不是读委托的钱——
+/// registry.ReadDelegate 是 GetOrAdd 缓存的，EntityRows 每执行只重建一颗小闭包（≈百字节）。
+/// 真驱动上 LIMIT 1 只交回一行，这一格会缩到与 Count/Any 同量级。要看 P1-1 的净收益读 Count/Any 两臂
+/// （标量档走 AdoExecutor.FirstAsync 单行口，不缓冲 List）。假结果集对 COUNT/Any 交回的是 Id 列而非
+/// 真计数，但这一格量的是构建与执行的开销、不是结果的正确性（正确性由集成册判）。</para></summary>
+[MemoryDiagnoser]
+public class HeldQueryBench : BenchBase
+{
+    IQuery<BenchOrder> _held = null!;
+
+    public override void Setup()
+    {
+        base.Setup();
+
+        _held = Orders.Select<BenchOrder>().Where(o => o.Id > 0);
+    }
+
+    [Benchmark(Baseline = true, Description = "FirstHeld（持链重复 First，变体记忆命中）")]
+    public Task<BenchOrder> FirstHeld() => _held.FirstAsync();
+
+    [Benchmark(Description = "CountHeld（持链重复 Count，无键聚合记忆命中）")]
+    public Task<int> CountHeld() => _held.CountAsync();
+
+    [Benchmark(Description = "AnyHeld（持链重复 Any，探针记忆命中）")]
+    public Task<bool> AnyHeld() => _held.AnyAsync();
+
+    [Benchmark(Description = "FirstFreshChain（每次重建链，永远 miss 付全价）")]
+    public Task<BenchOrder> FirstFreshChain() => Orders.Select<BenchOrder>().Where(o => o.Id > 0).FirstAsync();
+}
+
+/// <summary>读侧参数表零 record 的见证（2026-11-30 P1-2）。同一份手搭的 256 项 IN AST，分别经旧读侧的
+/// legacy 构造口（每参数物化一颗 <see cref="AdoParameter"/> record）与新读侧的容量口（<see cref="ParameterTable"/>
+/// struct entry，执行层直绑、不物化 record）发射，量的是「发射这一步」的分配差。两臂 AST 逐字相同、
+/// 文本容量相同，唯一变量是参数表形状——分配列的差就是每参数那颗 record 的钱（256 颗）。
+/// 不走执行（无驱动），正确性由集成册判；这里只量发射分配。AST 用公开元数据手搭，与 QueryEngine
+/// 分裂读那一段同形（SourceTable + InExpression(ParameterValue…)），所以两臂都不碰 QueryEngine 内部。</summary>
+[MemoryDiagnoser]
+public class ReadParamBench : BenchBase
+{
+    SelectStatement _ast = null!;
+    ISqlDialect _dialect = null!;
+    int _textCapacity;
+    int _paramCapacity;
+
+    public override void Setup()
+    {
+        base.Setup();
+
+        _dialect = Harness.Provider(_ => null).Dialect;
+
+        var contract = Generated.Contract<BenchOrder>();
+        var table = new TableRef(0, "t0", contract.Table, contract);
+        var key = contract.PrimaryKey[0];
+
+        var values = new SqlExpression[256];
+
+        for (var i = 0; i < values.Length; i++)
+            values[i] = new ParameterValue(i + 1, key);
+
+        _ast = new SelectStatement
+        {
+            Columns = [new Projection(new ColumnExpression(table, key), null)],
+            From = new SourceTable(table),
+            Where = new InExpression(new ColumnExpression(table, key), values),
+        };
+
+        _textCapacity = QueryCompiler.EstimateSqlLength(_ast);
+        _paramCapacity = QueryCompiler.EstimateParameterCount(_ast);
+    }
+
+    [Benchmark(Baseline = true, Description = "LegacyList（旧读侧：每参数一颗 record）")]
+    public string LegacyList()
+    {
+        var writer = new SqlWriter(new StringBuilder(_textCapacity), _dialect.ParameterPrefix);
+        _dialect.Emit(in _ast, writer);
+        return writer.ToSqlString();
+    }
+
+    [Benchmark(Description = "ParameterTable（新读侧：struct entry，零 record）")]
+    public string ParameterTable()
+    {
+        var writer = new SqlWriter(new StringBuilder(_textCapacity), _paramCapacity, _dialect.ParameterPrefix);
+        _dialect.Emit(in _ast, writer);
+        return writer.ToSqlString();
+    }
+}
+
+/// <summary>DTO 投影零装箱的见证（2026-11-30 P1-3）。同一张 1001 行 (int,int,decimal) 假表、同一个
+/// <see cref="Triple"/> 形状，两臂各把整批行物化成 Triple 再求和（求和是为了不另配一只 List 把分配盖过去）：
+/// <see cref="Boxed"/> 走旧 DTO 的取数口（每槽 <c>ValueConverter.Read&lt;T&gt;</c> → GetValue 装箱），
+/// <see cref="Ticket"/> 走新 DTO 的按票直读（<c>Materializer.Create</c>，int/decimal 落直读臂、零装箱）。
+/// 两臂都物化 1001 颗 Triple（那笔共有），分配列的差就是每行三颗值类型盒（int×2 + decimal）的钱。
+/// 编译体在 setup 里编一次持住，量的是稳态每行物化、不是编译；正确性由 MaterializerCacheTests 与集成册判。</summary>
+[MemoryDiagnoser]
+public class DtoMaterializeBench : BenchBase
+{
+    DataTable _table = null!;
+    Func<DbDataReader, Triple> _ticket = null!;
+
+    public override void Setup()
+    {
+        base.Setup();
+
+        _table = new DataTable();
+        _table.Columns.Add("Id", typeof(int));
+        _table.Columns.Add("CustomerId", typeof(int));
+        _table.Columns.Add("Amount", typeof(decimal));
+
+        for (var row = 0; row < Rows; row++)
+            _table.Rows.Add(row, row % 97, row % 13 * 1.5m);
+
+        var projection = new ObjectProjection(typeof(Triple),
+        [
+            new ProjectionSlot("Id", new InlineLiteral("[Id]"), typeof(int)),
+            new ProjectionSlot("CustomerId", new InlineLiteral("[CustomerId]"), typeof(int)),
+            new ProjectionSlot("Amount", new InlineLiteral("[Amount]"), typeof(decimal)),
+        ], ViaConstructor: true);
+
+        _ticket = Materializer.Create<Triple>(new QueryModel { Tables = [], Plan = projection }, Generated);
+    }
+
+    [Benchmark(Baseline = true, Description = "Boxed（旧 DTO：每槽 GetValue 装箱）")]
+    public decimal Boxed()
+    {
+        using var reader = _table.CreateDataReader();
+        decimal sum = 0;
+
+        while (reader.Read())
+        {
+            var t = new Triple(ValueConverter.Read<int>(reader, 0), ValueConverter.Read<int>(reader, 1), ValueConverter.Read<decimal>(reader, 2));
+            sum += t.Id + t.Amount;
+        }
+
+        return sum;
+    }
+
+    [Benchmark(Description = "Ticket（新 DTO：按票直读，零装箱）")]
+    public decimal Ticket()
+    {
+        using var reader = _table.CreateDataReader();
+        decimal sum = 0;
+
+        while (reader.Read())
+        {
+            var t = _ticket(reader);
+            sum += t.Id + t.Amount;
+        }
+
+        return sum;
+    }
+}
+
+/// <summary>原生 SQL 参数形状缓存的见证（2026-11-30 P1-4）。同一个匿名参数对象（同一运行期 Type）反复
+/// 造 DialectSql：<see cref="LegacyScan"/> 每执行重付 GetProperties + 滤索引器那两步反射扫描，
+/// <see cref="Cached"/> 走 RawSql.ToDialectSql 的按 Type 形状缓存。两臂都每执行造匿名对象、List、
+/// AdoParameter record 与带前缀名（那些共有），分配列的差就是反射扫描那几颗数组（PropertyInfo[] /
+/// ParameterInfo[]）的钱。值仍每执行 GetValue，缓存只缓元数据；正确性由 RawAdoTests 判。</summary>
+[MemoryDiagnoser]
+public class RawSqlBench : BenchBase
+{
+    [Benchmark(Baseline = true, Description = "LegacyScan（每执行 GetProperties + 滤索引器）")]
+    public DialectSql LegacyScan()
+    {
+        var args = new { id = 1, name = "x", amount = 1.5m };
+        var properties = args.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        var parameters = new List<AdoParameter>(properties.Length);
+
+        foreach (var property in properties)
+        {
+            if (property.GetIndexParameters().Length > 0)
+                continue;
+
+            parameters.Add(new AdoParameter("@" + property.Name, property.GetValue(args), DbType.Object, 0));
+        }
+
+        return new DialectSql("select 1", parameters);
+    }
+
+    [Benchmark(Description = "Cached（形状按 Type 缓存）")]
+    public DialectSql Cached()
+        => RawSql.ToDialectSql("select 1", new { id = 1, name = "x", amount = 1.5m }, '@');
+}
+
 /// <summary>基准名 <c>SelectSimple</c> / <c>SelectJoin3</c> / <c>MaterializeWide</c>（§12.8 第 1、2、3 行）。
 /// Dapper 那一条与 <c>MaterializeWide</c> 同表同驱动同进程，所以报告里的 Ratio 列直接就是第 2 行要的那个百分比。</summary>
 [MemoryDiagnoser]
@@ -145,9 +345,9 @@ public class MaterializeBench : BenchBase
 
     /// <summary><b>这一条是 <see cref="SelectJoin3"/> 的对照，为的是把"贵"归给谁问清楚</b>：它与
     /// <see cref="SelectSimple"/> 同表同链，只差"投影成 DTO"这一步；与 <see cref="SelectJoin3"/> 只差那两张联进来的表。
-    /// 于是三行的数一读就能分开"每行成本"与"每次执行的开销"：DTO 侧的行数、列数都比实体侧少，
-    /// 若它仍然慢一个数量级，多出来的那笔就不可能来自行，只能来自"每次执行都要装配一次投影委托"
-    /// （<c>QueryEngine.cs:403</c> 的 <c>Reader&lt;T&gt;(model)</c> 没有指纹缓存，而 §12.7 C 第一条要的就是它）。
+    /// 于是三行的数一读就能分开"每行成本"与"每次执行的开销"。DTO 的编译体本就进 DtoReaders 指纹缓存（编译一次），
+    /// 历史上每行多出来的那笔是<b>每槽 GetValue 装箱</b>，不是"每次执行重编委托"——2026-11-30 P1-3 已给 DTO 槽位
+    /// 接上零装箱票（见 <see cref="DtoMaterializeBench"/> 的 Boxed/Ticket 对照，1001 行 Triple 分配 117.7→39.8 KB）。
     /// 换掉原先那个"同一条 DTO 查询连跑十次"的探针是必要的：<b>它不判别任何东西</b> —— BDN 的预热已经把每次执行的
     /// 编译与每行的成本一起摊平了，跑十次当然还是十份，那个数无法把"编译没缓存"与"委托本身慢"分开。</summary>
     [Benchmark(Description = "SelectSimpleDto（同一条单表链，只多一步 DTO 投影）")]
@@ -282,6 +482,39 @@ public class BulkInsertBench : BenchBase
     public Task<int> BulkInsert10k() => _write.InsertRange(_rows).ExecuteAffrowsAsync();
 }
 
+/// <summary>P1-8 见证：<c>UpdateRange</c> 并档（一句多语句批，每行一句 UPDATE）走的是
+/// <see cref="UpdateBulkEngine"/> 的 Build 循环。P1-8 把每行一只 <c>new StringBuilder(256)</c> +
+/// <c>ToSqlString</c> 中间字符串 + <c>text.Append</c> 拷贝，换成一条命令一只共享书写器直接写进共享 text。
+/// 省的是「每行一只 256 容量 StringBuilder（含 ~512B char[] 缓冲 + 对象）+ 一只中间字符串 + 一次拷贝」×行数。
+/// 文本与占位符名逐字不变（编号长在共享 ParameterTable 上），离线 <c>BulkWriteLayerTests</c> 的黄金文本钉与
+/// SQLite 真库 <c>UpdateRange</c> 用例都已复验绿。</summary>
+public class UpdateRangeBench : BenchBase
+{
+    const int UpdateRows = 1_000;
+
+    WideRow[] _rows = null!;
+
+    QuickSqlOrm _write = null!;
+
+    public override void Setup()
+    {
+        base.Setup();
+
+        // 值各不相同（同 BulkInsertBench 那条理由）：全默认会让装箱命中小整数缓存，报出乐观下界。
+        // Id=i+1 给实（UpdateRange 按主键定位，0 键会被 RequireDefinite 当场拒）。
+        _rows = new WideRow[UpdateRows];
+
+        for (var row = 0; row < UpdateRows; row++)
+            _rows[row] = new WideRow { Id = row + 1, Code1 = "c" + row, Qty1 = row, Money1 = row + 0.5m, Key1 = Guid.NewGuid(), State = BenchState.Placed };
+
+        _write = Harness.Orm(_ => null, Generated);
+    }
+
+    /// <summary>每次新引擎（<c>UpdateRange</c> 在方法体里）：引擎会缓存计划，提到 Setup 量的是"第二次读缓存"。</summary>
+    [Benchmark(Baseline = true, Description = "UpdateRange1k（1000 行并档，P1-8 共享书写器后）")]
+    public Task<BulkWriteReport> UpdateRange1k() => _write.UpdateRange(_rows).ExecuteBulkAsync();
+}
+
 /// <summary>基准名 <c>ChangeTrackerDetect10k</c>（§12.8"基准名对照"里最后一格，v0.17 补上）。
 /// <b>名字写 10k 而形状是 1000 只，与 <see cref="BulkInsertBench"/> 同一个取舍</b>：那两半在 §12.8 里各写了一个数，
 /// 取行数一致的那一份是为了让 BDN 报告与门禁比的是同一次会话规模（名字保留原样，理由同那一格）。
@@ -355,3 +588,65 @@ public class ChangeTrackerBench : BenchBase
 /// <c>ValueConverter</c> 的 <c>decimal</c>）。与 <see cref="Line"/> 分开写而不是复用，是因为这两条基准
 /// 的表不同、槽位类型分布也不同，合成一个类型就让"只差投影这一步"这句对照失效了。</summary>
 public sealed record Triple(int Id, int CustomerId, decimal Amount);
+
+/// <summary>P1-5 / P1-6 写侧批处理基准（2026-11-30 性能批）。被测窗口只含 <c>SaveChanges</c> 那一段：
+/// 读进行会话发生在 <see cref="Rebuild"/>（<c>IterationSetup</c>），BDN 不计入。返回值取报告的
+/// <c>StatementCount</c>（ORM 自己的语句计数，公开面，比驱动计数器更稳），它本身就是判据：
+/// <para><b><see cref="DeleteBatch"/> 是 P1-5 的战果线</b>：1000 行摘除在 P1-5 之前是 1000 句逐行
+/// <c>DELETE</c>；之后同一张无并发令牌、单列主键的表按 <c>InListParameterBudget</c> 切成若干句
+/// <c>WHERE 键 IN (…)</c>。这一列读得出"塌成几句"——是条数（确定量），不是时间。SQL Server 预算下
+/// 1000 颗单列键一句装得下，读数应为个位数。</para>
+/// <para><b><see cref="UpdateSameMask"/> 走 P1-6 的文本复用路</b>：同掩码 1000 行（只动 <c>Qty1</c>）
+/// → 一句 UPDATE 文本发射一次、逐行只填参数表。语句数仍 = 行数（合批不改往返，<c>StatementCount</c>
+/// 不动，这一格同时是"没把逐行 UPDATE 误合"的回归闸），省的是逐行的 AST 走树 + 文本生成——与
+/// <c>InsertEngine</c> 的 <c>WriteTextCache</c> 同一技术（那条已由 BDN 见证 −32.5%，见 P1-2/插入记录），
+/// 此处省额落在 <see cref="MemoryDiagnoser"/> 的字节列。</para></summary>
+[MemoryDiagnoser]
+public class SaveChangesBatchBench
+{
+    const int Batch = 1_000;
+
+    DataTable _table = null!;
+    IEntitySchemaRegistry _generated = null!;
+    DbContext _session = null!;
+    List<WideRow> _rows = null!;
+
+    [GlobalSetup]
+    public void BuildFixture()
+    {
+        var provider = Harness.Provider(_ => null);
+
+        _generated = Harness.Generated(provider);
+        _table = Harness.Table(_generated, typeof(WideRow), Batch);
+    }
+
+    [IterationSetup]
+    public void Rebuild()
+    {
+        // 每轮一只新会话：SaveChanges 会把 Added/Modified 结算掉、把 Deleted 摘出，复用同一只会话量的是空转。
+        // 用 Attach 造"库里已有、键确定"的行（Id=i+1）：假结果集那一片的 Id 是 0，SaveChanges 的键闸会先拒。
+        _session = new DbContext(Harness.Orm(_ => _table, _generated));
+        _rows = new List<WideRow>(Batch);
+
+        for (var i = 0; i < Batch; i++)
+            _rows.Add(_session.Attach(new WideRow { Id = i + 1 }));
+    }
+
+    [Benchmark(Baseline = true, Description = "SaveChanges-Update-同掩码 1000 行（P1-6 文本复用路，值=语句数=1000 回归闸）")]
+    public int UpdateSameMask()
+    {
+        for (var i = 0; i < _rows.Count; i++)
+            _rows[i].Qty1 = i + 1;   // 每行唯一值、同一列 → 一个掩码桶 1000 行 → 命中复用门
+
+        return _session.SaveChanges().StatementCount;
+    }
+
+    [Benchmark(Description = "SaveChanges-Delete-1000 行（P1-5 IN 合批，值=合批后实际语句数）")]
+    public int DeleteBatch()
+    {
+        foreach (var row in _rows)
+            _session.Remove(row);
+
+        return _session.SaveChanges().StatementCount;
+    }
+}

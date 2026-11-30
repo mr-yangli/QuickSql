@@ -716,6 +716,52 @@ public sealed class TrackingPathTests
         Assert.False(db.ChangeTracker.HasChanges);
     }
 
+    /// <summary>P1-5 战果：同一张无并发令牌、单列主键的表上摘掉三行，SaveChanges 合批成<b>一句</b>
+    /// WHERE 键 IN (…)（三句压成一句，往返与发射各减两道）。判据两头：一是语句塌成 1 颗且文本带 IN，
+    /// 二是三行在真库里逐条不在而"留下"那行还在——合批只改语句数，不改删除命中集。</summary>
+    [Fact]
+    public async Task Deleting_several_keyed_rows_collapses_into_one_in_statement()
+    {
+        Database.Ready();
+
+        var note = tagged(27);
+
+        var kept = await Seed(row("存留公司", 1m, note + "/keep"));
+        var doomed = new int[3];
+
+        for (var i = 0; i < doomed.Length; i++)
+            doomed[i] = await Seed(row($"摘除{i}公司", 1m, $"{note}/drop{i}"));
+
+        await using var db = Session();
+
+        var loaded = new List<Order>(await ReadTagged(db, note + "/keep"));
+
+        for (var i = 0; i < doomed.Length; i++)
+            loaded.AddRange(await ReadTagged(db, $"{note}/drop{i}"));
+
+        Assert.Equal(4, loaded.Count);
+
+        // 裁决①（可达才删）：删带级联的父之前先把明细捞进会话，本现场无明细行、Load 带回空串。
+        db.Set<Order>().Load(o => o.Items!);
+
+        foreach (var entity in loaded)
+            if (entity.Id != kept)
+                db.Remove(entity);
+
+        var op = Assert.Single(Ops(await db.SaveChangesAsync(ct), WriteOperation.Delete));
+
+        // 三颗键一句 IN：语句数塌成 1（旧逐行档是 3），报告口径随之改，命中行数仍是 3。
+        Assert.Equal(1, op.StatementCount);
+        Assert.Equal(3, op.Rows);
+        Assert.Contains("IN (", op.Sql, StringComparison.Ordinal);
+        Assert.StartsWith("DELETE FROM", op.Sql, StringComparison.Ordinal);
+
+        foreach (var id in doomed)
+            Assert.Empty(Orders("[Id] = @id", ("@id", id)));
+
+        Assert.Equal(1, Count("[Id] = @id", ("@id", kept)));
+    }
+
     // ── 物化期的身份映射（离线判不到的那一半） ────────────────────────
 
     [Fact]
