@@ -14,7 +14,7 @@ namespace QuickSql.Schema;
 /// Fluent 覆写同样拒绝：生成器看不见运行期的 ModelConfiguration，让它接管会把高优先层的配置静默吃掉。
 /// 校验只有 ContractOnly（生成的契约尺子）与 Off 两档；DataAnnotations/Custom 要读运行期注解实例，
 /// 那是反射档的事，要用请换带兜底的注册表。</summary>
-public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry
+public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry, IEntitySchemaConfiguration
 {
     readonly GeneratedEntityLookup _lookup;
     readonly ITypeMap _types;
@@ -50,6 +50,9 @@ public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry
     }
 
     public EntitySchemaOptions Options { get; }
+
+    public bool IntegralPrimaryKeyAutoIncrement => _integralPrimaryKeyAutoIncrement;
+    public int? DefaultStringLength => _defaultStringLength;
 
     public IReadOnlyCollection<Type> RegisteredTypes => _registered.Keys;
 
@@ -102,25 +105,22 @@ public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry
     /// 「生成路径与反射路径逐字段相等」在这里同样是同一段代码的两个输入。</summary>
     EntityContract BuildContract(Type clrType)
     {
-        _registered.Add(clrType, 0);
-
         var metadata = Facts(clrType);
 
-        return EntityContractFactory.Build(metadata.ClrType, metadata.Table, metadata.Columns, metadata.Indexes,
+        var contract = EntityContractFactory.Build(metadata.ClrType, metadata.Table, metadata.Columns, metadata.Indexes,
             metadata.Relationships, _types, _integralPrimaryKeyAutoIncrement, metadata.SkipIndexes, _defaultStringLength, metadata.Stable);
+
+        _registered.Add(clrType, 0);
+        return contract;
     }
 
     object BuildSchema(Type clrType)
     {
-        _registered.Add(clrType, 0);
-
         return Facts(clrType).CreateSchema(Contract(clrType));
     }
 
     object BuildValidator(Type clrType)
     {
-        _registered.Add(clrType, 0);
-
         var metadata = Facts(clrType);
 
         return metadata.CreateValidator?.Invoke(Contract(clrType))

@@ -27,9 +27,9 @@ namespace QuickSql.Tests.Dialects;
 /// 同一批，忘了它就把 <c>golden/sqlserver/</c> 那批 T-SQL 基线改写成了本家的文本（金仓册注释里那句
 /// "复跑整套离线套件才发现，已按 git 还原"）。</para>
 ///
-/// <para><b>这些样本证明的是回归，不是"DuckDB 接受这条 SQL"</b>。本机没有任何一台引擎、驱动从未解析
-/// 成功过（§13.5 整行「未实测」），所以这一批 <c>.sql</c> 是自产基线：它们抓住方言层的每一次意外改动，
-/// 而一句都没有在真正的解析器上跑过。正式记账在 §13.5 的第十六本台账。</para></summary>
+/// <para><b>这些样本证明的是回归，不是"DuckDB 接受这条 SQL"</b>。套件自身不连接引擎，这一批 <c>.sql</c>
+/// 是自产基线：它们抓住方言层的每一次意外改动。本次另用 DuckDB 1.4.3 对生成建表 DDL 做过语法探针，
+/// 但不把驱动或引擎变成本套件的运行时依赖；正式记账在 §13.5 的第十六本台账。</para></summary>
 public sealed class DuckDbDialectTests
 {
     static readonly IDbProvider Provider = DuckDb.Provider(SqlServer.NoDriverFactory.Instance);
@@ -209,11 +209,11 @@ public sealed class DuckDbDialectTests
         // 身份列的官方形态【文档·DuckDB，create_table 页】：句外一句 CREATE SEQUENCE，列上挂 DEFAULT nextval；
         // 序列名照官方示例（t3_key 那一行的形状）按 表_列 后缀拼。两句的先后是这一格的骨架，
         // 只让 nextval 出现而不让 CREATE SEQUENCE 先走一发的话，第一句 INSERT 就红在序列不存在上。
-        Assert.True(sql.IndexOf("CREATE SEQUENCE 'QuickSqlOrder_Id_seq'", StringComparison.Ordinal)
+        Assert.True(sql.IndexOf("CREATE SEQUENCE \"public\".\"QuickSqlOrder_Id_seq\"", StringComparison.Ordinal)
             < sql.IndexOf("CREATE TABLE", StringComparison.Ordinal),
             "CREATE SEQUENCE 必须先于 CREATE TABLE 发出（官方形态就是那句先行）");
-        Checks.Has("CREATE SEQUENCE 'QuickSqlOrder_Id_seq' ; CREATE TABLE \"public\".\"QuickSqlOrder\"", sql);
-        Checks.Has("\"Id\" INTEGER DEFAULT nextval('QuickSqlOrder_Id_seq') NOT NULL", sql);
+        Checks.Has("CREATE SEQUENCE \"public\".\"QuickSqlOrder_Id_seq\" ; CREATE TABLE \"public\".\"QuickSqlOrder\"", sql);
+        Checks.Has("\"Id\" INTEGER DEFAULT nextval('\"public\".\"QuickSqlOrder_Id_seq\"') NOT NULL", sql);
 
         // 血统那一格的三种名字在此家整档不出现：GENERATED … AS IDENTITY 是 PG 10+ 的 SQL 标准那一支，
         // SERIAL 是 PG 的捷径，IDENTITY(1,1) 是 T-SQL 的 —— 三棵在本家都没有对应物。
@@ -243,8 +243,8 @@ public sealed class DuckDbDialectTests
 
         var sql = Statement(w => Provider.CodeFirst.EmitAddColumn(w, contract.Table, id));
 
-        Checks.Has("CREATE SEQUENCE 'QuickSqlOrder_Id_seq' ; ALTER TABLE \"public\".\"QuickSqlOrder\" ADD COLUMN", sql);
-        Checks.Has("DEFAULT nextval('QuickSqlOrder_Id_seq') NOT NULL", sql);
+        Checks.Has("CREATE SEQUENCE \"public\".\"QuickSqlOrder_Id_seq\" ; ALTER TABLE \"public\".\"QuickSqlOrder\" ADD COLUMN", sql);
+        Checks.Has("DEFAULT nextval('\"public\".\"QuickSqlOrder_Id_seq\"') NOT NULL", sql);
     }
 
     [Fact]
@@ -283,7 +283,28 @@ public sealed class DuckDbDialectTests
 
         // 默认模式 public 与显式模式都走同一颗限定：血统同格原话在加了换名后依然成立。
         Checks.Has("CREATE TABLE \"app\".\"QuickSqlOrder\" (\"", sql);
-        Checks.Has("CREATE SEQUENCE 'QuickSqlOrder_Id_seq' ; ", sql);
+        Checks.Has("CREATE SEQUENCE \"app\".\"QuickSqlOrder_Id_seq\" ; ", sql);
+        Checks.Has("DEFAULT nextval('\"app\".\"QuickSqlOrder_Id_seq\"')", sql);
+    }
+
+    [Fact]
+    public void Sequence_names_are_escaped_and_schema_qualified()
+    {
+        var contract = orm().Schemas.Contract<Order>();
+        var odd = new EntityContract(
+            contract.ClrType,
+            new TableInfo("app", "Odd'Table"),
+            contract.Columns,
+            contract.Indexes,
+            contract.Relationships,
+            contract.Collections,
+            contract.SkipIndexes,
+            contract.Stable);
+
+        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, odd));
+
+        Checks.Has("CREATE SEQUENCE \"app\".\"Odd'Table_Id_seq\"", sql);
+        Checks.Has("DEFAULT nextval('\"app\".\"Odd''Table_Id_seq\"')", sql);
     }
 
     // ── 读侧：双引号与分页两子句 ─────────────────────────────────────

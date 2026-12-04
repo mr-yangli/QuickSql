@@ -145,7 +145,8 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
             list.Add(parent!);
         }
 
-        var targetTable = Engine.Orm.NewTableRef(targetType, 0);
+        var targetTable = Engine.TableRefs(targetType, 0);
+        var filter = Engine.Orm.Filters.PredicateFor(targetTable, Engine.IgnoredFilters, SchemasForLoad);
 
         // IN 的值按参数预算分块发射（QueryInBatchesAsync）：父端 FK 集超过预算
         //（SQL Server 2100 / Oracle IN 列表 1000）时是多条子 SELECT，不是整条在驱动侧失败。
@@ -154,7 +155,7 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
             Materializer.EntityRows<object>(targetRead, targetContract),
             [],
             new ExecutionTag("load-ref", [targetContract.Table.Name], DataSourceRouting.ClusterOf(targetContract.Table)),
-            ct).ConfigureAwait(false);
+            ct, filter).ConfigureAwait(false);
 
         var pkReads = ColumnReaders.For(SchemasForLoad, targetContract, targetPkColumns);
 
@@ -208,7 +209,8 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
             parentByPk[pkKey] = parent!;
         }
 
-        var childTable = Engine.Orm.NewTableRef(childType, 0);
+        var childTable = Engine.TableRefs(childType, 0);
+        var filter = Engine.Orm.Filters.PredicateFor(childTable, Engine.IgnoredFilters, SchemasForLoad);
 
         var fkColumns = new ColumnContract[fkColumnNames.Count];
 
@@ -222,7 +224,7 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
             Materializer.EntityRows<object>(childRead, childContract),
             [],
             new ExecutionTag("load-coll", [childContract.Table.Name], DataSourceRouting.ClusterOf(childContract.Table)),
-            ct).ConfigureAwait(false);
+            ct, filter).ConfigureAwait(false);
 
         var fkReads = ColumnReaders.ForColumns(SchemasForLoad, childContract, fkColumnNames);
 

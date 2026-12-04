@@ -26,6 +26,7 @@ public class DbContext : IAsyncDisposable, IDisposable
 
     /// <summary>会话的跟踪裁判（身份映射、快照、脏列与摘行那两问）。随组装根一起建（）。</summary>
     ChangeTracker? _tracker;
+    readonly Lock _trackerGate = new();
 
     /// <summary>"这一条流上哪几座集群写过"的账本把手（写后读那一档）。挂在收到组装根的同步帧上——
     /// AsyncLocal 只有同步被调方才写得回调用方的帧（主构造那一帧是构造，先建后接是 UseOrm 的调用帧）。</summary>
@@ -87,20 +88,23 @@ public class DbContext : IAsyncDisposable, IDisposable
     [RequiresDynamicCode("懒建时编译会话注册表的读写委托（G2）。")]
     ChangeTracker EnsureTracker()
     {
-        if (_tracker is null)
+        lock (_trackerGate)
         {
-            if (!HasOrm)
-                throw new QuickSqlException(
-                    "会话还没有接入组装根：跟踪裁判随组装根一起建（主构造那一档在构造时，先建后接那一档在 UseOrm 那一刻）。");
+            if (_tracker is null)
+            {
+                if (!HasOrm)
+                    throw new QuickSqlException(
+                        "会话还没有接入组装根：跟踪裁判随组装根一起建（主构造那一档在构造时，先建后接那一档在 UseOrm 那一刻）。");
 
-            // 懒建：覆写了模型钩子的上下文要先把会话注册表备好，跟踪器才带得上它——
-            // 钩子只能在构造之外调（基类构造里虚调派生成员，派生的字段还没初始化）。
-            _tracker = EnsureModel() is { } schemas
-                ? new ChangeTracker(Orm, schemas)
-                : new ChangeTracker(Orm);
+                // 懒建：覆写了模型钩子的上下文要先把会话注册表备好，跟踪器才带得上它——
+                // 钩子只能在构造之外调（基类构造里虚调派生成员，派生的字段还没初始化）。
+                _tracker = EnsureModel() is { } schemas
+                    ? new ChangeTracker(Orm, schemas)
+                    : new ChangeTracker(Orm);
+            }
+
+            return _tracker;
         }
-
-        return _tracker;
     }
 
     /// <summary>本会话的并发闸（SessionGate，EF Core 的 ConcurrencyDetector 同一条语义）：
@@ -158,8 +162,6 @@ public class DbContext : IAsyncDisposable, IDisposable
         if (_modelEnsured)
             return ModelSchemas;
 
-        _modelEnsured = true;
-
         var config = ContextModels.GetOrAdd(GetType(), _ =>
         {
             // 派生类没覆写就缓存 null（占住键）：覆写判定与钩子本身都只在首访这一次发生。
@@ -175,16 +177,20 @@ public class DbContext : IAsyncDisposable, IDisposable
         });
 
         if (config is null)
+        {
+            _modelEnsured = true;
             return null;
+        }
 
         var schemas = new EntitySchemaRegistry(new ContractResolver(Orm.Provider, config,
-            defaultStringLength: Orm.DefaultStringLength));
+            Orm.EffectiveIntegralPrimaryKeyAutoIncrement, defaultStringLength: Orm.EffectiveDefaultStringLength));
 
         // mb 点过名的实体预登记：结构同步与 Contract(type) 都按"摸过才算在册"记账。
         foreach (var clrType in config.KnownEntityTypes)
             schemas.Contract(clrType);
 
         ModelSchemas = schemas;
+        _modelEnsured = true;
 
         return schemas;
     }

@@ -26,6 +26,8 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
     readonly string _cluster;
 
     readonly IEntityTypeSchema<T> _schema;
+    readonly Schema.IEntitySchemaRegistry? _schemas;
+    readonly Func<string, EntityContract?>? _contractByTable;
     readonly ColumnContract[] _columns;
 
     /// <summary>主键列的下标，顺序即  的列序（复合主键按契约声明序）。</summary>
@@ -95,6 +97,8 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
         _orm = orm;
         _session = session;
         // 会话级模型覆写（DbContext.OnModelCreating）那颗口：null = 照旧走组装根的注册表。
+        _schemas = schemas;
+        _contractByTable = schemas is null ? null : table => QuickSqlOrm.ContractByTableName(schemas, table);
         _schema = (schemas ?? orm.Schemas).Schema<T>();
         _contract = _schema.Contract;
         _cluster = DataSourceRouting.ClusterOf(_contract.Table);
@@ -928,7 +932,7 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
         if (pending is null)
             return [];
 
-        var engine = new InsertEngine<T>(_orm, [.. pending.Select(node => (T) node.Entity)]);
+        var engine = new InsertEngine<T>(_orm, [.. pending.Select(node => (T) node.Entity)], _schemas);
 
         // 两档文本要在这里选好：有自增列就必须走回填那一档，
         // 否则实体手里的键是 0——身份映射登记不上，同一会话第二次保存会把那一行再插一遍。
@@ -970,7 +974,10 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
 
         List<Bucket>? buckets = null;
         Dictionary<string, int>? index = null;
-        var tag = new ExecutionTag("update", [_contract.Table.Name], _cluster);
+        var tag = new ExecutionTag("update", [_contract.Table.Name], _cluster)
+        {
+            ContractByTable = _contractByTable,
+        };
 
         // 第一遍只判脏与取值，一条语句都不发：合并的前提是"先看清同一种改动在这一批里有几行"，
         // 逐行发射看不到后面还有没有同伴。
@@ -1348,7 +1355,10 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
         var soft = _orm.Behaviors.HasAny ? _orm.Behaviors.RuleFor(typeof(T)) : null;
         var stamp = soft?.Stamp();
         // tag 只依赖表名与本会话，提到循环外，不在每条 DELETE 上新建一颗 ExecutionTag 外加一只一元数组。
-        var deleteTag = new ExecutionTag("delete", [_contract.Table.Name], _cluster);
+        var deleteTag = new ExecutionTag("delete", [_contract.Table.Name], _cluster)
+        {
+            ContractByTable = _contractByTable,
+        };
         var filter = FilterPredicate();
 
         // 合批资格：无软删（逐实体 SoftDeleteValues 与那颗时间不同）、无并发令牌（否则丢逐行冲突归因）、
@@ -1772,7 +1782,7 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
     [UnconditionalSuppressMessage("Trimming", "IL2026",
         Justification = "过滤器在册才走这一支：注册口 FilterRegistry.Add 本身带 RUC，宿主在注册那一趟已领过反射税；闭包求值退路 CompileAotSafe 在 AOT 下解释执行，不产生动态代码。")]
     SqlExpression? FilterPredicate()
-        => _orm.Filters.HasAny ? _orm.Filters.PredicateFor(_table) : null;
+        => _orm.Filters.HasAny ? _orm.Filters.PredicateFor(_table, schemas: _schemas) : null;
 
     /// <summary>并发列的合取式，值取快照而不是实体当前值：这一句回答的是「我读到的那一版还在不在」，
     /// 拿当前值去比就是拿「我想写成的样子」当「我以为库里的样子」，那样的 WHERE 永远命中 0 行。</summary>
@@ -1899,6 +1909,9 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
             return values;
         }
 
-        return await _orm.Ado.FirstAsync(sql, Map, new ExecutionTag("concurrency-read", [_contract.Table.Name], _cluster), ct).ConfigureAwait(false);
+        return await _orm.Ado.FirstAsync(sql, Map, new ExecutionTag("concurrency-read", [_contract.Table.Name], _cluster)
+        {
+            ContractByTable = _contractByTable,
+        }, ct).ConfigureAwait(false);
     }
 }

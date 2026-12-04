@@ -849,7 +849,7 @@ public sealed class ExpressionTranslator(IDbProvider provider, IEntitySchemaRegi
 
         EntityContract childContract;
 
-        try { childContract = _schemas.Contract(childType); }
+        try { childContract = (scope.Schemas ?? _schemas).Contract(childType); }
         catch { return false; }
 
         IReadOnlyList<string> fkColumnNames;
@@ -862,7 +862,7 @@ public sealed class ExpressionTranslator(IDbProvider provider, IEntitySchemaRegi
         if (parentKeys.Length == 0 || fkColumnNames.Count != parentKeys.Length)
             return false;
 
-        var childTable = _newTableRef(childType, Interlocked.Increment(ref _subqueryIndex) - 1);
+        var childTable = (scope.NewTableRef ?? _newTableRef)(childType, Interlocked.Increment(ref _subqueryIndex) - 1);
 
         SqlExpression? correlation = null;
 

@@ -1,7 +1,13 @@
+using System.Collections.Concurrent;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Data.Common;
+using System.Reflection;
+using System.Threading;
 using QuickSql.Metadata;
 using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
+using QuickSql.Query;
+using QuickSql.Schema;
 using QuickSql.TestInfra;
 using Xunit;
 
@@ -56,6 +62,15 @@ public sealed class OnModelCreatingTests
         }
     }
 
+    /// <summary>只改导航目标表的上下文：用来钉住 AsNoTracking 不能丢掉会话模型。</summary>
+    public class CustomerRenamingContext : DbContext
+    {
+        public CustomerRenamingContext(QuickSqlOrm orm) : base(orm) { }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Customer>().ToTable("CtxCustomer");
+    }
+
     /// <summary>另一只覆写钩子的上下文：同一实体配成另一张表 —— 隔离那半的对照。</summary>
     public class AnotherRenamingContext : DbContext
     {
@@ -63,6 +78,35 @@ public sealed class OnModelCreatingTests
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
             => modelBuilder.Entity<HookRow>().ToTable("QuickSqlHookRowAnother");
+    }
+
+    public class ThrowingContext : DbContext
+    {
+        public ThrowingContext(QuickSqlOrm orm) : base(orm) { }
+
+        public static int Builds;
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Builds++;
+            throw new InvalidOperationException("model hook failed");
+        }
+    }
+
+    public class BlockingContext : DbContext
+    {
+        public BlockingContext(QuickSqlOrm orm) : base(orm) { }
+
+        public static ManualResetEventSlim Entered { get; } = new(false);
+        public static ManualResetEventSlim Release { get; } = new(false);
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Entered.Set();
+            Release.Wait(TestContext.Current.CancellationToken);
+            modelBuilder.Entity<HookRow>().ToTable("QuickSqlHookRowBlocked");
+            modelBuilder.Entity<HookRow2>().ToTable("QuickSqlHookRow2Blocked");
+        }
     }
 
     /// <summary>不覆写的上下文：零变化那一半的对照（ModelSchemas 为 null，走组装根）。</summary>
@@ -97,6 +141,147 @@ public sealed class OnModelCreatingTests
         Checks.Has("[HookName]", sql);
         Checks.Absent("[QuickSqlHookRow]", sql);
         Checks.Absent("[Name]", sql);
+    }
+
+    [Fact]
+    public void AsNoTracking_keeps_the_context_schema_for_navigation_joins()
+    {
+        using var context = new CustomerRenamingContext(TestInfra.SqlServer.Orm());
+
+        var tracked = context.Set<Order>().Where(o => o.Customer!.City == "X").ToSql();
+        var untracked = context.Set<Order>().AsNoTracking().Where(o => o.Customer!.City == "X").ToSql();
+
+        Checks.Has("[CtxCustomer]", tracked);
+        Checks.Has("[CtxCustomer]", untracked);
+        Checks.Absent("[QuickSqlCustomer]", untracked);
+    }
+
+    [Fact]
+    public void Explicit_join_and_include_keep_the_context_schema()
+    {
+        using var context = new CustomerRenamingContext(TestInfra.SqlServer.Orm());
+
+        var joined = context.Set<Order>()
+            .LeftJoin<Customer>((o, c) => o.CustomerId == c.Id)
+            .Select((o, c) => o)
+            .ToSql();
+        var included = context.Set<Order>().Include(o => o.Customer!).ToSql();
+
+        Checks.Has("[CtxCustomer]", joined);
+        Checks.Has("[CtxCustomer]", included);
+        Checks.Absent("[QuickSqlCustomer]", joined);
+        Checks.Absent("[QuickSqlCustomer]", included);
+    }
+
+    [Fact]
+    public void Context_model_inherits_the_application_key_option()
+    {
+        var orm = new QuickSqlOrm(new QuickSqlOrmOptions
+        {
+            Provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance),
+            ConnectionString = SqlServer.OfflineConnectionString,
+            IntegralPrimaryKeyAutoIncrement = false,
+        });
+        using var context = new RenamingContext(orm);
+
+        var globalContract = orm.Schemas.Contract<HookRow>();
+        var contextContract = context.Set<HookRow>().Explain().Ast.From!.Ref.Contract!;
+        var globalId = globalContract.Columns.Single(c => c.MemberName == nameof(HookRow.Id));
+        var contextId = contextContract.Columns.Single(c => c.MemberName == nameof(HookRow.Id));
+
+        Assert.False(globalId.IsIdentity);
+        Assert.False(contextId.IsIdentity);
+        Assert.Equal("QuickSqlHookRowRenamed", contextContract.Table.Name);
+    }
+
+    [Fact]
+    public void Context_model_inherits_custom_registry_effective_options()
+    {
+        var provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
+        var options = new QuickSqlOrmOptions
+        {
+            Provider = provider,
+            ConnectionString = SqlServer.OfflineConnectionString,
+            IntegralPrimaryKeyAutoIncrement = true,
+            DefaultStringLength = 32,
+        };
+        var inner = new EntitySchemaRegistry(new ContractResolver(provider, null,
+            integralPrimaryKeyAutoIncrement: false, defaultStringLength: 64));
+        var registry = new ConfiguredRegistry(inner, integralPrimaryKeyAutoIncrement: false,
+            defaultStringLength: 64);
+        var orm = new QuickSqlOrm(options, registry);
+        using var context = new RenamingContext(orm);
+
+        var globalContract = orm.Schemas.Contract<HookRow>();
+        var contextContract = context.Set<HookRow>().Explain().Ast.From!.Ref.Contract!;
+        var globalId = globalContract.Columns.Single(c => c.MemberName == nameof(HookRow.Id));
+        var contextId = contextContract.Columns.Single(c => c.MemberName == nameof(HookRow.Id));
+        var globalName = globalContract.Columns.Single(c => c.MemberName == nameof(HookRow.Name));
+        var contextName = contextContract.Columns.Single(c => c.MemberName == nameof(HookRow.Name));
+
+        Assert.False(globalId.IsIdentity);
+        Assert.False(contextId.IsIdentity);
+        Assert.Equal(64, globalName.MaxChars);
+        Assert.Equal(64, contextName.MaxChars);
+    }
+
+    [Fact]
+    public void A_failed_model_hook_is_retried_instead_of_silently_using_the_global_model()
+    {
+        var before = ThrowingContext.Builds;
+        using var context = new ThrowingContext(TestInfra.SqlServer.Orm());
+
+        Assert.Throws<InvalidOperationException>(() => context.Set<HookRow>());
+        Assert.Throws<InvalidOperationException>(() => context.Set<HookRow>());
+        Assert.Equal(before + 2, ThrowingContext.Builds);
+    }
+
+    [Fact]
+    public async Task Concurrent_first_Set_builds_one_tracker()
+    {
+        var cache = (ConcurrentDictionary<Type, ModelConfiguration?>)typeof(DbContext)
+            .GetField("ContextModels", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        cache.TryRemove(typeof(BlockingContext), out _);
+        BlockingContext.Entered.Reset();
+        BlockingContext.Release.Reset();
+        using var context = new BlockingContext(TestInfra.SqlServer.Orm());
+        var first = Task.Factory.StartNew(() => context.Set<HookRow>(), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task? second = null;
+        using var secondStarted = new ManualResetEventSlim(false);
+
+        try
+        {
+            Assert.True(BlockingContext.Entered.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            second = Task.Factory.StartNew(() =>
+            {
+                secondStarted.Set();
+                return context.Set<HookRow2>();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Assert.True(secondStarted.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            await Task.Delay(250, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            BlockingContext.Release.Set();
+        }
+
+        await Task.WhenAll(first, second ?? Task.CompletedTask);
+
+        var tracker = typeof(DbContext).GetField("_tracker", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(context)!;
+        Assert.Same(tracker, EngineTracker(context, typeof(HookRow)));
+        Assert.Same(tracker, EngineTracker(context, typeof(HookRow2)));
+    }
+
+    static object EngineTracker(DbContext context, Type entityType)
+    {
+        var set = typeof(DbContext).GetMethod(nameof(DbContext.Set))!.MakeGenericMethod(entityType)
+            .Invoke(context, null)!;
+        var engine = set.GetType().GetProperty("Engine", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(set)!;
+        return engine.GetType().GetField("_tracker", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(engine)!;
     }
 
     [Fact]
@@ -153,5 +338,23 @@ public sealed class OnModelCreatingTests
 
         Assert.Contains("[QuickSqlHookRow]", sql, StringComparison.Ordinal);
         Assert.Contains("[Name]", sql, StringComparison.Ordinal);
+    }
+
+    private sealed class ConfiguredRegistry(
+        IEntitySchemaRegistry inner,
+        bool integralPrimaryKeyAutoIncrement,
+        int? defaultStringLength)
+        : IEntitySchemaRegistry, IEntitySchemaConfiguration
+    {
+        public bool IntegralPrimaryKeyAutoIncrement { get; } = integralPrimaryKeyAutoIncrement;
+        public int? DefaultStringLength { get; } = defaultStringLength;
+        public IReadOnlyCollection<Type> RegisteredTypes => inner.RegisteredTypes;
+
+        public IEntityTypeSchema<T> Schema<T>() where T : class => inner.Schema<T>();
+        public IEntityValidator<T> Validator<T>() where T : class => inner.Validator<T>();
+        public EntityContract Contract<T>() where T : class => inner.Contract<T>();
+        public EntityContract Contract(Type clrType) => inner.Contract(clrType);
+        public Func<DbDataReader, ReadPlan, object> ReadDelegate(Type clrType) => inner.ReadDelegate(clrType);
+        public IBoxedEntityAccessor Accessors(Type clrType) => inner.Accessors(clrType);
     }
 }

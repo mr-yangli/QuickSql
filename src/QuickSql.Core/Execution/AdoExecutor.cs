@@ -18,7 +18,10 @@ namespace QuickSql.Execution;
 /// 只喂观察类钩子、日志与路由。由查询对象算一次并随对象复用，不在每行上重算。
 /// Cluster 缺省取 DataSourceRouting.DefaultCluster；Choice 为 ChainChoice.Auto 才是交给路由判。</summary>
 public sealed record ExecutionTag(string Operation, IReadOnlyList<string> Tables,
-    string Cluster = DataSourceRouting.DefaultCluster, ChainChoice Choice = ChainChoice.Auto);
+    string Cluster = DataSourceRouting.DefaultCluster, ChainChoice Choice = ChainChoice.Auto)
+{
+    internal Func<string, Metadata.EntityContract?>? ContractByTable { get; init; }
+}
 
 /// <summary>执行层：连接取还、参数落地、超时、观察类钩子。只接 DialectSql，既不认识查询模型也不生成文本，
 /// 「ToSql() 不连库」在这里是结构性的，不靠约定。</summary>
@@ -722,13 +725,17 @@ public sealed partial class AdoExecutor
     {
         if (violation.Kind is not IntegrityKind.Unique
             || violation.ConstraintName is not { Length: > 0 } name
-            || _contractByTable is null
             || tag is null)
+            return null;
+
+        var resolver = tag.ContractByTable ?? _contractByTable;
+
+        if (resolver is null)
             return null;
 
         foreach (var table in tag.Tables)
         {
-            if (_contractByTable(table) is not { } contract)
+            if (resolver(table) is not { } contract)
                 continue;
 
             foreach (var index in contract.Indexes)

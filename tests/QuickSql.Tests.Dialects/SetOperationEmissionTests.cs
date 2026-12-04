@@ -166,31 +166,36 @@ public sealed class SetOperationEmissionTests
         Assert.Contains("SOURCE EXCEPT", except.ModelText);
     }
 
-    /// <summary>守卫（2026-11-11 审查补记）：<c>As()</c> 与集合运算覆盖源的尖角。<c>QueryEngine.Alias</c>
-    /// 改写 <c>Model.Root</c> 与 <c>RawTextSource</c> 的 Ref（:420 三元只有 raw 一臂），<c>SourceSetOps</c>
-    /// 的 Ref 是链上那一刻抓住的表位、不被改写——于是合并之后点 <c>As("x")</c>，外层投影与谓词全部
-    /// 重绑成 <c>[x].*</c>，而整串的表位别名仍是 <c>AS [t0]</c>：同一句里列引用与新名配对、表位仍是
-    /// 旧名，活库侧报"无法绑定多部分标识符"一类（不点 As() 时两侧都是 <c>[t0]</c>，这句是自洽的）。
-    /// <b>钉现状不改形状</b>：改写 setOps.Ref（让新别名落到表位）或在链上当场拒 As() 属产品侧拍板，
-    /// 翻格那天本用例改判。（注：断言按 2026-11-11 实发文本逐字核对后落定，诊断场
-    /// <c>obj/logs/v41-closed-dialects-setops-probe.log</c>；首两版断言各红一场如实留痕——
-    /// 裸 <c>[o]</c> 会误伤（腿本就合法引用旧名）、<c> AS [o]</c> 在实发里根本不存在；
-    /// 钉"别名落位"要钉 <c>AS [新名]</c> 这一发射点与 <c>[新名].[列]</c> 的重绑两处。）
-    /// </summary>
+    /// <summary>集合运算后的 <c>As()</c> 必须同时改写外层根表位与覆盖源 Ref：
+    /// 投影/谓词引用新别名，FROM 的整串表源也挂同一个新别名，否则活库会报无法绑定标识符。</summary>
     [Fact]
-    public void As_after_a_set_ops_chain_keeps_the_chained_from_alias()
+    public void As_after_a_set_ops_chain_renames_the_outer_source_alias()
     {
-        var dropped = Paid(SqlServerOrm).UnionAll(Recent(SqlServerOrm)).As("x").ToSql();
+        var aliased = Paid(SqlServerOrm).UnionAll(Recent(SqlServerOrm)).As("x").ToSql();
 
-        Assert.DoesNotContain(" AS [x]", dropped);
-        Assert.Contains(" AS [t0]", dropped);
-        Assert.Contains("[x].[Note]", dropped);
+        Assert.Contains(") AS [x]", aliased, StringComparison.Ordinal);
+        Assert.Contains("[x].[Note]", aliased, StringComparison.Ordinal);
 
-        var mismatched = Paid(SqlServerOrm).UnionAll(Recent(SqlServerOrm)).As("x").Where(x => x.Amount > 200m).ToSql();
+        var filtered = Paid(SqlServerOrm).UnionAll(Recent(SqlServerOrm)).As("x").Where(x => x.Amount > 200m).ToSql();
 
-        Assert.Contains("[x].[Amount]", mismatched);
-        Assert.DoesNotContain(" AS [x]", mismatched);
-        Assert.Contains(" AS [t0]", mismatched);
+        Assert.Contains(") AS [x] WHERE [x].[Amount]", filtered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_joined_leg_is_refused_before_the_set_operation_is_emitted()
+    {
+        var orm = SqlServerOrm;
+        var joined = orm.Select<Order>()
+            .LeftJoin<Customer>((o, c) => o.CustomerId == c.Id)
+            .Select((o, c) => o);
+
+        var firstLeg = Assert.Throws<QuickSql.QuickSqlException>(
+            () => joined.UnionAll(orm.Select<Order>()).ToSql());
+        var secondLeg = Assert.Throws<QuickSql.QuickSqlException>(
+            () => orm.Select<Order>().UnionAll(joined).ToSql());
+
+        Checks.Has("集合运算的腿不接联表", firstLeg.Message);
+        Checks.Has("集合运算的腿不接联表", secondLeg.Message);
     }
 
     static int CountOf(string text, string token)

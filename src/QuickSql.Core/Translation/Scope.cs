@@ -1,4 +1,5 @@
 using QuickSql.Query.Model;
+using QuickSql.Schema;
 using QuickSql.Sql.Ast;
 using System.Linq.Expressions;
 
@@ -11,17 +12,22 @@ public sealed class Scope
     readonly Dictionary<ParameterExpression, TableRef> _map;
     readonly Dictionary<ParameterExpression, GroupingShape>? _groupings;
     readonly NavigationJoinScout? _navs;
+    readonly IEntitySchemaRegistry? _schemas;
+    readonly Func<Type, int, TableRef>? _newTableRef;
 
-    Scope(QueryModel model, Dictionary<ParameterExpression, TableRef> map, NavigationJoinScout? navs)
+    Scope(QueryModel model, Dictionary<ParameterExpression, TableRef> map, NavigationJoinScout? navs,
+        IEntitySchemaRegistry? schemas = null, Func<Type, int, TableRef>? newTableRef = null)
     {
         Model = model;
         _map = map;
         _navs = navs;
+        _schemas = schemas;
+        _newTableRef = newTableRef;
     }
 
     Scope(QueryModel model, Dictionary<ParameterExpression, TableRef> map, Dictionary<ParameterExpression, GroupingShape> groupings,
-        NavigationJoinScout? navs)
-        : this(model, map, navs)
+        NavigationJoinScout? navs, IEntitySchemaRegistry? schemas = null, Func<Type, int, TableRef>? newTableRef = null)
+        : this(model, map, navs, schemas, newTableRef)
         => _groupings = groupings;
 
     public QueryModel Model { get; }
@@ -33,15 +39,16 @@ public sealed class Scope
     /// SET/WHERE 与全局过滤器拿到现场也只会得到一句"这条链补不出联表"的错，它们的模型没有 Joins 那一格可落。
     /// scout 可为 null：那是「这张表一根 to-one 边都没有」的档，此时读导航的出口就是原来那句"这不是列"，
     /// 这一颗 lambda 一分钱都不为自动联表付。</summary>
-    internal static Scope Create(QueryModel model, LambdaExpression lambda, NavigationJoinScout? scout)
-        => Bound(model, lambda, exactType: true, scout);
+    internal static Scope Create(QueryModel model, LambdaExpression lambda, NavigationJoinScout? scout,
+        IEntitySchemaRegistry? schemas = null, Func<Type, int, TableRef>? newTableRef = null)
+        => Bound(model, lambda, exactType: true, scout, schemas, newTableRef);
 
     /// <summary>分组链上那一段 lambda 的绑定。与 Create 差的不止一处判据，而是形参绑的东西换了：
     /// g 是 IGrouping，它不是一个表位——它背后那张表在 GroupingShape.Table 上，成员读法走 g.Key 而不是列契约。
     /// 所以这里不叠 Bound 的位置校验：那颗闸门判「形参类型必须等于表位实体」，而 IGrouping 天生不等于，
     /// 硬贴过去只会得到一句把正确写法报成错误的消息。</summary>
     internal static Scope ForGrouping(QueryModel model, LambdaExpression lambda, GroupingShape grouping,
-        NavigationJoinScout? navs = null)
+        NavigationJoinScout? navs = null, IEntitySchemaRegistry? schemas = null, Func<Type, int, TableRef>? newTableRef = null)
     {
         if (lambda.Parameters.Count != 1)
             throw new UntranslatableExpressionException(lambda.ToString(),
@@ -52,7 +59,7 @@ public sealed class Scope
             [lambda.Parameters[0]] = grouping,
         };
 
-        return new Scope(model, new Dictionary<ParameterExpression, TableRef>(ReferenceEqualityComparer.Instance), groupings, navs);
+        return new Scope(model, new Dictionary<ParameterExpression, TableRef>(ReferenceEqualityComparer.Instance), groupings, navs, schemas, newTableRef);
     }
 
     /// <summary>这个形参是不是分组形参（g）。g 与表位形参在 Contains 上是同一档（都「引用了查询的参数」），
@@ -73,9 +80,15 @@ public sealed class Scope
     /// 列名与列序没有第二套真相。不给 Create 加开关参数：形参类型必须等于表位实体是 Select((x, index) => …)
     /// 与"把没联过的表写进 lambda"两类误用的现行判据，放宽成可赋值等于拆读侧的闸门换过滤器的方便；
     /// 这里两个入口、一份实现，上面那两道拒绝在两侧同样成立。</summary>
-    public static Scope ForFilter(QueryModel model, LambdaExpression lambda) => Bound(model, lambda, exactType: false);
+    public static Scope ForFilter(QueryModel model, LambdaExpression lambda)
+        => Bound(model, lambda, exactType: false);
 
-    static Scope Bound(QueryModel model, LambdaExpression lambda, bool exactType, NavigationJoinScout? navs = null)
+    internal static Scope ForFilter(QueryModel model, LambdaExpression lambda,
+        IEntitySchemaRegistry? schemas, Func<Type, int, TableRef>? newTableRef)
+        => Bound(model, lambda, exactType: false, schemas: schemas, newTableRef: newTableRef);
+
+    static Scope Bound(QueryModel model, LambdaExpression lambda, bool exactType, NavigationJoinScout? navs = null,
+        IEntitySchemaRegistry? schemas = null, Func<Type, int, TableRef>? newTableRef = null)
     {
         var map = new Dictionary<ParameterExpression, TableRef>(ReferenceEqualityComparer.Instance);
 
@@ -99,8 +112,11 @@ public sealed class Scope
             map[parameter] = table;
         }
 
-        return new Scope(model, map, navs);
+        return new Scope(model, map, navs, schemas, newTableRef);
     }
+
+    internal IEntitySchemaRegistry? Schemas => _schemas;
+    internal Func<Type, int, TableRef>? NewTableRef => _newTableRef;
 
     /// <summary>形参类型与表位实体合不合。读侧按相等判，过滤器那一档按可赋值判（ForFilter 的注释给了理由）。
     /// 基类/接口形参能贴进实现类，而 int 形参贴进 Order 仍会被这一格拒掉——放宽的是"同一继承链"，不是"任意类型"。</summary>
@@ -137,7 +153,7 @@ public sealed class Scope
         newMap[parameter] = table;
 
         if (_groupings is null)
-            return new Scope(Model, newMap, navs);
+            return new Scope(Model, newMap, navs, _schemas, _newTableRef);
 
         // 分组形参要跟着下去：`g.Sum(o => o.Amount) > g.Count()` 里后那一颗 `g` 仍在这个派生层被问到。
         var nested = new Dictionary<ParameterExpression, GroupingShape>(ReferenceEqualityComparer.Instance);
@@ -145,7 +161,7 @@ public sealed class Scope
         foreach (var kvp in _groupings)
             nested[kvp.Key] = kvp.Value;
 
-        return new Scope(Model, newMap, nested, navs);
+        return new Scope(Model, newMap, nested, navs, _schemas, _newTableRef);
     }
 
     /// <summary>这一串成员读法的宿主是不是引用导航，是就把它落成一张表位（自动联表）。递归那一层就是

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using QuickSql.Generated;
 using QuickSql.Materialization;
 using QuickSql.Metadata;
@@ -27,6 +28,13 @@ public sealed class G1OnlyRegistryTests
     /// 所以这一颗本地实体永远不在事实册里——它是"未生成"那一格的天然靶子。</summary>
     sealed class NotGenerated
     {
+        public int Id { get; set; }
+    }
+
+    sealed class BrokenRow
+    {
+        [QuickColumn(IsPrimary = TriState.Yes, IsIdentity = TriState.Yes)]
+        [DefaultValue(1)]
         public int Id { get; set; }
     }
 
@@ -75,6 +83,26 @@ public sealed class G1OnlyRegistryTests
         registry.Contract<Order>();
 
         Assert.Contains(typeof(Order), registry.RegisteredTypes);
+    }
+
+    [Fact]
+    public void A_failed_g1_resolution_does_not_register_the_type()
+    {
+        var registry = G1Only();
+
+        Assert.Throws<NotSupportedException>(() => registry.Contract<NotGenerated>());
+
+        Assert.Empty(registry.RegisteredTypes);
+    }
+
+    [Fact]
+    public void A_failed_reflected_resolution_does_not_register_the_type()
+    {
+        var registry = new EntitySchemaRegistry(new ContractResolver(Provider));
+
+        Assert.Throws<QuickSqlException>(() => registry.Contract<BrokenRow>());
+
+        Assert.Empty(registry.RegisteredTypes);
     }
 
     [Fact]

@@ -21,6 +21,8 @@ sealed class InsertEngine<T> : IInsert<T> where T : class
 {
     readonly QuickSqlOrm _orm;
     readonly T[] _rows;
+    readonly IEntitySchemaRegistry? _schemas;
+    readonly Func<string, EntityContract?>? _contractByTable;
 
     Preparation? _preparation;
     InsertPlan? _plain;
@@ -33,10 +35,12 @@ sealed class InsertEngine<T> : IInsert<T> where T : class
     FallbackPolicy _fallback = FallbackPolicy.DegradeAndLog;
     int? _rowsPerRoundTrip;
 
-    public InsertEngine(QuickSqlOrm orm, T[] rows)
+    public InsertEngine(QuickSqlOrm orm, T[] rows, IEntitySchemaRegistry? schemas = null)
     {
         _orm = orm;
         _rows = rows;
+        _schemas = schemas;
+        _contractByTable = schemas is null ? null : table => QuickSqlOrm.ContractByTableName(schemas, table);
     }
 
     // ── 离线出口（不连库） ────────────────────────────────────────
@@ -626,9 +630,10 @@ sealed class InsertEngine<T> : IInsert<T> where T : class
         if (_preparation is { } done)
             return done;
 
-        var contract = _orm.Schemas.Contract<T>();
-        var schema = _orm.Schemas.Schema<T>();
-        var validator = _orm.Schemas.Validator<T>();
+        var registry = _schemas ?? _orm.Schemas;
+        var contract = registry.Contract<T>();
+        var schema = registry.Schema<T>();
+        var validator = registry.Validator<T>();
         var audit = _orm.Aop.AuditValue;
 
         var columns = new List<ColumnContract>(contract.Columns.Length);
@@ -1078,7 +1083,10 @@ sealed class InsertEngine<T> : IInsert<T> where T : class
     {
         var table = Prepare().Contract.Table;
 
-        return new ExecutionTag("insert", [table.Name], DataSourceRouting.ClusterOf(table));
+        return new ExecutionTag("insert", [table.Name], DataSourceRouting.ClusterOf(table))
+        {
+            ContractByTable = _contractByTable,
+        };
     }
 
     /// <summary>取值段的产物。Cells 已经是 AuditValue 之后的值，

@@ -91,9 +91,9 @@ public sealed class FilterRegistry
     /// 全局过滤器不是"你说的条件"，一条一个 Where 都没写的 UPDATE 不能因为册子上有过滤器就获得免死。
     /// 传进来的表位是那条语句自己的表位（自引用名由方言的 WriteTargetAlias 定）。</summary>
     [RequiresUnreferencedCode("谓词翻译走闭包常量求值。")]
-    internal SqlExpression ApplyTo(TableRef table, SqlExpression where)
+    internal SqlExpression ApplyTo(TableRef table, SqlExpression where, Schema.IEntitySchemaRegistry? schemas = null)
     {
-        var predicate = PredicateFor(table);
+        var predicate = PredicateFor(table, schemas: schemas);
 
         return predicate is null ? where : And(where, predicate);
     }
@@ -101,7 +101,8 @@ public sealed class FilterRegistry
     /// <summary>独立子查询的过滤条件。拆分加载没有 JOIN 的 ON 可折，所有命中条件都进 WHERE；
     /// 每次执行重新翻译，不能复用主查询里可能使用另一别名的节点。</summary>
     [RequiresUnreferencedCode("谓词翻译走闭包常量求值。")]
-    internal SqlExpression? PredicateFor(TableRef table, IReadOnlyList<Type>? ignored = null)
+    internal SqlExpression? PredicateFor(TableRef table, IReadOnlyList<Type>? ignored = null,
+        Schema.IEntitySchemaRegistry? schemas = null)
     {
         SqlExpression? current = null;
 
@@ -110,7 +111,7 @@ public sealed class FilterRegistry
             if (ignored is not null && IsIgnored(registration.Key, ignored))
                 continue;
 
-            var node = Translate(registration, table);
+            var node = Translate(registration, table, schemas);
 
             current = current is null ? node : And(current, node);
         }
@@ -126,7 +127,8 @@ public sealed class FilterRegistry
     /// 返回同一个实例表示什么都没贴（这张表上没过滤器），于是调用方的 with 也不会发生。
     /// ignored 是这条链点名要跳过的那些注册键：它在匹配之后、翻译之前问，被点名的那一条连翻译都不付。</summary>
     [RequiresUnreferencedCode("谓词翻译走闭包常量求值。")]
-    internal QueryModel Apply(QueryModel model, IReadOnlyList<Type>? ignored = null)
+    internal QueryModel Apply(QueryModel model, IReadOnlyList<Type>? ignored = null,
+        Schema.IEntitySchemaRegistry? schemas = null)
     {
         List<SqlExpression>? where = null;
         List<JoinClause>? joins = null;
@@ -141,7 +143,7 @@ public sealed class FilterRegistry
                 if (ignored is not null && IsIgnored(registration.Key, ignored))
                     continue;
 
-                var node = Translate(registration, table);
+                var node = Translate(registration, table, schemas);
 
                 // LEFT 那一档进 ON，其余进 WHERE：把右表的过滤器写进 WHERE，未匹配的补 NULL 行会被它一起筛掉
                 //（NULL 上任何比较都是 UNKNOWN），左联就静默退化成内联。根表与 INNER 两侧等价，放 WHERE 与用户的条件同一个形状。
@@ -329,12 +331,14 @@ public sealed class FilterRegistry
     /// <summary>过滤器谓词 → AST，并且把翻译失败换成一句点名"是谁贴不进谁"的话。
     /// 翻译器只知道 lambda 与表位，不知道这个 lambda 是用户当场写的还是启动期从另一只实体上注册来的。</summary>
     [RequiresUnreferencedCode("闭包常量求值按 MemberInfo 读字段/属性。")]
-    internal SqlExpression Translate(Registration registration, TableRef table)
+    internal SqlExpression Translate(Registration registration, TableRef table,
+        Schema.IEntitySchemaRegistry? schemas = null)
         => TranslateInto(
             registration.Predicate,
             table,
             $"{registration.Key.Name} 上注册的全局过滤器",
-            registration.Key);
+            registration.Key,
+            schemas);
 
     /// <summary>写链上调用方自己点名的那一颗条件（UpdateRange(rows).Where(...)）走这一颗口。
     /// 它与 Translate 共用同一份实现不是省事：全局过滤器与用户 lambda 必须经同一个翻译器，
@@ -344,7 +348,8 @@ public sealed class FilterRegistry
         => TranslateInto(predicate, table, "调用方点名的条件", null);
 
     [RequiresUnreferencedCode("闭包常量求值按 MemberInfo 读字段/属性。")]
-    SqlExpression TranslateInto(LambdaExpression predicate, TableRef table, string owner, Type? key)
+    SqlExpression TranslateInto(LambdaExpression predicate, TableRef table, string owner, Type? key,
+        Schema.IEntitySchemaRegistry? schemas = null)
     {
         // 形参按位置绑表，而过滤器的 lambda 只有一个形参，所以这里造的是"只有这一张表"的模型：
         // 表位实例是外面递进来的那一个，翻出来的列引用因此带的就是最终语句里的那个别名。
@@ -352,7 +357,8 @@ public sealed class FilterRegistry
 
         try
         {
-            return _orm.Expressions.Predicate(predicate, Scope.ForFilter(model, predicate));
+            return _orm.Expressions.Predicate(predicate, Scope.ForFilter(model, predicate, schemas,
+                schemas is null ? null : (type, index) => _orm.NewTableRef(type, index, schemas)));
         }
         catch (QuickSqlException exception)
         {

@@ -158,6 +158,11 @@ public class QuickSqlQuery<T> : IQuery<T>, IEngineCarrier
                 "集合运算的腿不接急切加载（Include/IncludeMany）：JOIN 展开列会让两腿的列清单不再同形，" +
                 "外层按位置物化就是静默串列。要子实体就合并之后按主查询另发一条。");
 
+        if (leg.Joins.Count > 0)
+            throw new QuickSqlException(
+                "集合运算的腿不接联表（Join）：腿里的 JOIN 已经编译进该分支，若再留在外层会重复发射并作用到另一条腿，" +
+                "改变行集与外层过滤器的语义。要联表请先各自取数，或在合并之后按允许的单表形状处理。");
+
         if (leg.Ordering.Count > 0 || leg.Offset is not null || leg.Limit is not null)
             throw new QuickSqlException(
                 "集合运算的腿不接序与分页：序与分页只长在外层（合并不去重时「每腿各取 N 行」与" +

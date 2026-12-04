@@ -16,7 +16,7 @@ namespace QuickSql.Schema;
 /// 那件事由 QuickSql003 诊断保证，不是由这里默默假设。</summary>
 [RequiresUnreferencedCode("G1 未命中的实体退回反射解析：按运行期 Type 走属性与注解（§12.7 A 的 G2 级）。")]
 [RequiresDynamicCode("G1 未命中的实体退回 G2，而 G2 的读取器是表达式树编译出来的。")]
-public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry
+public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IEntitySchemaConfiguration
 {
     readonly GeneratedEntityLookup _lookup;
     readonly EntitySchemaRegistry _fallback;
@@ -57,6 +57,9 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry
     public ContractResolver Resolver { get; }
 
     public EntitySchemaOptions Options { get; }
+
+    public bool IntegralPrimaryKeyAutoIncrement => _integralPrimaryKeyAutoIncrement;
+    public int? DefaultStringLength => _defaultStringLength;
 
     public EntityContract Contract(Type clrType)
         => Find(clrType) is null
@@ -101,18 +104,17 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry
     /// 所以「生成路径与反射路径逐字段相等」不是巧合，而是同一段代码的两个输入。</summary>
     EntityContract BuildContract(Type clrType)
     {
-        _g1Types.Add(clrType, 0);
-
         var metadata = Find(clrType)!;
 
-        return EntityContractFactory.Build(metadata.ClrType, metadata.Table, metadata.Columns, metadata.Indexes,
+        var contract = EntityContractFactory.Build(metadata.ClrType, metadata.Table, metadata.Columns, metadata.Indexes,
             metadata.Relationships, _types, _integralPrimaryKeyAutoIncrement, metadata.SkipIndexes, _defaultStringLength, metadata.Stable);
+
+        _g1Types.Add(clrType, 0);
+        return contract;
     }
 
     object BuildSchema(Type clrType)
     {
-        _g1Types.Add(clrType, 0);
-
         var metadata = Find(clrType)!;
 
         return metadata.CreateSchema(Contract(metadata.ClrType));
@@ -120,8 +122,6 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry
 
     object BuildValidator(Type clrType)
     {
-        _g1Types.Add(clrType, 0);
-
         var metadata = Find(clrType)!;
 
         return metadata.CreateValidator!(Contract(metadata.ClrType));

@@ -19,7 +19,7 @@ public sealed record EntitySchemaOptions(
 /// 内核各处经接口调用不会传染。</summary>
 [RequiresUnreferencedCode("Reflection-based schema build: it walks properties and attributes of a runtime Type.")]
 [RequiresDynamicCode("Reflection-based schema build compiles expression trees for entity readers and validators.")]
-public sealed class EntitySchemaRegistry : IEntitySchemaRegistry
+public sealed class EntitySchemaRegistry : IEntitySchemaRegistry, IEntitySchemaConfiguration
 {
     static readonly MethodInfo BoxReader =
         typeof(EntitySchemaRegistry).GetMethod(nameof(WrapReader), BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -43,12 +43,16 @@ public sealed class EntitySchemaRegistry : IEntitySchemaRegistry
 
     public EntitySchemaOptions Options { get; }
 
+    public bool IntegralPrimaryKeyAutoIncrement => Resolver.IntegralPrimaryKeyAutoIncrement;
+    public int? DefaultStringLength => Resolver.DefaultStringLength;
+
     public IReadOnlyCollection<Type> RegisteredTypes => _resolvedTypes.Keys;
 
     public EntityContract Contract(Type clrType)
     {
+        var contract = Resolver.Resolve(clrType);
         _resolvedTypes.Add(clrType, 0);
-        return Resolver.Resolve(clrType);
+        return contract;
     }
 
     public EntityContract Contract<T>() where T : class => Contract(typeof(T));

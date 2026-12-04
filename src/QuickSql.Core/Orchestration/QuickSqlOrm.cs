@@ -113,6 +113,16 @@ public sealed class QuickSqlOrm
         Options = options;
         Provider = options.Provider;
         Schemas = schemas;
+        if (schemas is IEntitySchemaConfiguration configuration)
+        {
+            EffectiveIntegralPrimaryKeyAutoIncrement = configuration.IntegralPrimaryKeyAutoIncrement;
+            EffectiveDefaultStringLength = configuration.DefaultStringLength;
+        }
+        else
+        {
+            EffectiveIntegralPrimaryKeyAutoIncrement = options.IntegralPrimaryKeyAutoIncrement;
+            EffectiveDefaultStringLength = options.DefaultStringLength;
+        }
         Aop = options.Aop;
         PagingOrdering = options.PagingOrdering;
         DefaultStringLength = options.DefaultStringLength;
@@ -127,10 +137,13 @@ public sealed class QuickSqlOrm
     /// 写路径发语句前必然解析过契约，撞约束的那一只一定在册——查不到的要么是库自起的名字，
     /// 要么是契约外的对象，两格都该给 null。</summary>
     Metadata.EntityContract? ContractByTableName(string tableName)
+        => ContractByTableName(Schemas, tableName);
+
+    internal static Metadata.EntityContract? ContractByTableName(IEntitySchemaRegistry schemas, string tableName)
     {
-        foreach (var clrType in Schemas.RegisteredTypes)
+        foreach (var clrType in schemas.RegisteredTypes)
         {
-            var contract = Schemas.Contract(clrType);
+            var contract = schemas.Contract(clrType);
 
             if (string.Equals(contract.Table.Name, tableName, StringComparison.OrdinalIgnoreCase))
                 return contract;
@@ -188,9 +201,12 @@ public sealed class QuickSqlOrm
 
     public PagingOrderingPolicy PagingOrdering { get; }
 
-    /// <summary>Options.DefaultStringLength 的回读口：DbContext 自建注册表时要把同一颗缺省宽度带过去，
-    /// 否则同一个 orm 的两种注册路径会建出两种宽度的表。</summary>
+    /// <summary>Options.DefaultStringLength 的原始回读口。会话模型使用注册表暴露的有效值；
+    /// 自定义注册表可通过 <see cref="IEntitySchemaConfiguration"/> 声明不同的有效宽度。</summary>
     public int? DefaultStringLength { get; }
+
+    internal bool EffectiveIntegralPrimaryKeyAutoIncrement { get; }
+    internal int? EffectiveDefaultStringLength { get; }
 
     /// <summary>全局过滤器（软删 / 多租户）。一个 orm 实例一份，注册在启动期做完，
     /// 之后读路径、Update / Delete 两条链、批量写链与 SaveChanges 三段都会带上它。它与 Aop 的分工：

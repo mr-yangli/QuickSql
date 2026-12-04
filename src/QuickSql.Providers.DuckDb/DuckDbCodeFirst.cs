@@ -9,8 +9,9 @@ namespace QuickSql.Providers.DuckDb;
 /// 标识符策略照 PostgreSQL 原样复用（方言紧随 PG、双引号）；有一处血统没有的偏差要写死：DuckDB 的标识符
 /// 大小写不敏感而保留原样（"QuickSqlOrder" 与 quicksqlorder 是同一张表），血统那颗
 /// CaseSensitive_Identifiers 的"折名"判据在本家换了语义——双引号照加、不加引号也不折名，
-/// "误写大小写不会静默变成另一张表"不由那一能力位保证。本类一个字都没在真库上跑过；
-/// 血统里那些"PG 系…"的抛口文案在本家全部换成 DuckDB 的口径——文案是给读它的人看的，名字要能指到这一家。</summary>
+/// "误写大小写不会静默变成另一张表"不由那一能力位保证。本类的建表输出已用 DuckDB 1.4.3 执行过；
+/// 完整 provider 驱动解析与其余 DDL 仍未集成验证。血统里那些"PG 系…"的抛口文案在本家全部换成
+/// DuckDB 的口径——文案是给读它的人看的，名字要能指到这一家。</summary>
 public class DuckDbCodeFirst(DuckDbTypes types) : ICodeFirstDialect
 {
     public IdentifierPolicy Identifiers => IdentifierPolicy.PostgreSQL;
@@ -49,19 +50,21 @@ public class DuckDbCodeFirst(DuckDbTypes types) : ICodeFirstDialect
         }
     }
 
-    /// <summary>CREATE SEQUENCE 那一段：名字是带引号的字符串字面量而不是标识符——官方示例里它走单引号，
-    /// 这一句不从 IdentifierPolicy 走（那一份管的是双引号），序列名里也就不存在"折名/加引号"那一条分岔。
-    /// 带单引号的表/列名在本家未建模【推断】，撞上时按字面写、留给现场来拒。</summary>
+    /// <summary>CREATE SEQUENCE 使用与表相同的 schema 限定和标识符转义；序列名由表名、列名与固定后缀组成，
+    /// 因此表/列名里的引号不会破坏 DDL，也不会在非默认 schema 下建到另一座模式。</summary>
     void EmitCreateSequence(SqlWriter writer, TableInfo table, ColumnContract column)
     {
-        writer.Append("CREATE SEQUENCE '" + table.Name + "_" + column.ColumnName + SequenceSuffix + "'");
-        writer.Append(" ; ");
+        writer.Append("CREATE SEQUENCE ").Append(SequenceReference(table, column)).Append(" ; ");
     }
 
-    /// <summary>身份列给值的那半段：DEFAULT nextval('…') 与句头那一句 CREATE SEQUENCE 引的是同一个名字
-    ///（两次拼装、一次判断），漏掉任何一面，建表在场面上能过、写入直接红。</summary>
-    static string NextvalLiteral(TableInfo table, ColumnContract column)
-        => $"'{table.Name}_{column.ColumnName}{SequenceSuffix}'";
+    /// <summary>身份列给值的那半段：DEFAULT nextval('…') 与句头那一句 CREATE SEQUENCE 引的是同一个名字。
+    /// nextval 收字符串字面量，所以这里把已经带引号的限定标识符再按字符串转义一次。</summary>
+    string SequenceReference(TableInfo table, ColumnContract column)
+    {
+        var sequence = table.Name + "_" + column.ColumnName + SequenceSuffix;
+
+        return Identifiers.Quote(table.Schema ?? "public") + "." + Identifiers.Quote(sequence);
+    }
 
     public void EmitAddColumn(SqlWriter writer, TableInfo table, ColumnContract column)
     {
@@ -170,7 +173,11 @@ public class DuckDbCodeFirst(DuckDbTypes types) : ICodeFirstDialect
         writer.Append(Identifiers.Quote(column.ColumnName)).Append(' ').Append(types.GetStoreType(stored));
 
         if (column.IsIdentity)
-            writer.Append(" DEFAULT nextval(").Append(NextvalLiteral(table, column)).Append(')');
+        {
+            writer.Append(" DEFAULT nextval(");
+            writer.AppendStringLiteral(SequenceReference(table, column), unicode: false);
+            writer.Append(')');
+        }
 
         // 主键列上的 NOT NULL 由表级 PRIMARY KEY 保证，但契约说它非空就得写（与血统同一句理由）。
         // 可空性读 NullableInStore：本家没有"库自己给值且永不为空"的那一型，所以这一格与 IsNullable 同值；
