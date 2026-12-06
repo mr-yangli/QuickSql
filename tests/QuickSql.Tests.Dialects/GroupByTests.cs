@@ -287,7 +287,7 @@ public sealed class GroupByTests
         Checks.Has("CreateConnection", failure.Message);
 
         // 分页的总数走的是同一个咽喉，而这一册读不到它：PagedAsync 先取行、后算总数。
-        // 真库上那两页的总数在 samples/QuickSql.Sample 的 §10。
+        // 真库上那两页的总数在 src/QuickSql.Sample 的 §10。
     }
 
     [Fact]

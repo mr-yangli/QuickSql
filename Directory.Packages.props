@@ -36,7 +36,7 @@
     <PackageVersion Include="xunit.v3.assert" Version="4.0.1" />
     <PackageVersion Include="xunit.v3.runner.visualstudio" Version="4.0.1" />
     <!-- DI 注册入口（AddQuickSqlOrm）依赖的 Abstractions 自 net11.0 起进共享框架，src/ 不再显式引用。
-         完整容器（BuildServiceProvider）仍只在 samples/ 与 tests/ 出现，不进 src/。 -->
+         完整容器（BuildServiceProvider）仍只在示例工程与 tests/ 出现，不进框架项目。 -->
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="9.0.0" />
   </ItemGroup>
 </Project>

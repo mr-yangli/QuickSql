@@ -40,7 +40,7 @@
     <Project Path="tests/QuickSql.Tests.AotSmoke/QuickSql.Tests.AotSmoke.csproj" />
   </Folder>
   <Folder Name="/samples/">
-    <Project Path="samples/QuickSql.Sample/QuickSql.Sample.csproj" />
+    <Project Path="src/QuickSql.Sample/QuickSql.Sample.csproj" />
   </Folder>
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/QuickSql.Benchmarks/QuickSql.Benchmarks.csproj" />

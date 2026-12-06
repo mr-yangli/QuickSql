@@ -6,7 +6,7 @@ namespace QuickSql.Tests.Dialects;
 
 /// <summary>派生表（§5.12 那一格）与 <c>WithSql</c>（§11 的表源那一格）产出的 SQL <b>文本</b>。
 /// 与方言册其余读路径用例同一分工：这里判的是"我们发出去了什么句子"，不是"某家库接受不接受"——
-/// 后者在真库上（<c>samples/QuickSql.Sample</c> 的 §10 就是拿真 SQLite 把这几句发出去过）。
+/// 后者在真库上（<c>src/QuickSql.Sample</c> 的 §10 就是拿真 SQLite 把这几句发出去过）。
 ///
 /// <para><b>文本从哪来</b>：这一册没有假的 ADO 栈（§14 立着的原因），所以拿不到"执行期那条语句"。
 /// 派生表的判据走的是同一条咽喉的<em>子查询口</em>：<c>Where(c =&gt; grouped.Count() &gt; 2)</c> 里的
