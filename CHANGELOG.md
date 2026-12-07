@@ -29,6 +29,11 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
 
 ### 修复
 
+- **索引名不再有长度上限（跨 provider 活库验跑出，2026-12-07）**：契约层原本一路拼 `IX_表_列1_列2…` 不做任何约束，四列以上的复合索引就会越过服务器标识符上限——**MySQL 直接拒建**（`Identifier name '…' is too long`，那张表在结构同步里整装不上），**PostgreSQL 悄悄截断**（63 之外被剪掉，此后 `StructureDiff` 按名字配对时契约名与库名永远对不上，结构比对反复认为索引缺失）。新增 `IndexNaming.Name(entity, members)` 作为唯一出口：≤63 原样返回（绝大多数索引逐字不变，现役库零漂移），超长的**按成员边界裁**再挂全名 SHA-256 前 8 位——不是按字符硬裁（首版实测产出过 `IX_Table__Column_hash` 这种双下划线脏名，已修并加断言），也不是靠运气区分（哈希取完整声明：表名 + 有序列名，所以只差尾列的近邻不撞名）。上限取**全局一个数 63** 而不是按 provider 各给：同一实体在各家必须得到同一个索引名，否则黄金样本、结构比对、跨库迁移脚本全部分叉；63 是最严一档（MySQL 64、SQL Server 128、Oracle 12.2+ 是 128，12.1 之前的 30 留给 `IdentifierPolicy` 单独覆盖，不动现役默认）。
+
+  **升级代价说清楚**：只有「名字本来就 >63」的索引会改名，而那种库在 MySQL 上本来就建不出来、在 PG 上是截断名——正常库里不存在会被改名的实体，已发布的包因此无存量漂移；真有截断名的库会看到「库里多出一条契约没有的索引」，默认 `SchemaSyncDropIndexes=false` 时只进「需人工处理」清单，不会自动 DROP。
+
+  **未一并处理（诚实记账）**：`PK_<表>` 的名字散在 9 颗 provider 的 `*CodeFirst` 里各自拼（`OracleCodeFirst` 的注释早就点出「长表名会超，但 SPI 没有库版本那一格」），本次没动——它需要把上限收进 `ICodeFirstDialect` 或 `IdentifierPolicy` 再逐家改，是另一件事。见证：新增 `IndexNamingTests` 5 例（短名逐字不变、63/64 边界含端点、词边界、无连续下划线、确定性、近邻不撞、荒谬表名仍 ≤63）+ 离线 `QuickSql.Tests.Dialects` **1767 全绿**（黄金样本未受影响），`QuickSql.slnx` Debug 构建零错误。
 - **MySQL upsert 的 `Id` 列歧义（1052）**（2026-11-30，跨 provider 活库验跑出）：`MySqlBulk.UpsertClause` 生成的 8.0.19+ 行别名句尾 `` `col` = IF(`Id` = `fs`.`Id`, `fs`.`col`, `col`) `` 里，判据与"保持原值"那一支用的是**裸** `Id`/`col`，而行别名 `fs` 也带同名列 → MySQL 报 `Column 'Id' in field list is ambiguous`，`UpdateRange(...).WithBulk(Upsert)` 与 `InsertOrUpdate` 在活库 MySQL 上整批失败。修法：`UpsertColumns` 增 `Target` 字段（内核按 `INSERT INTO` 实际写出的目标表标识符交下），MySqlBulk 把既有行那一侧的引用限定成 `` `表`.`列` ``（赋值左值仍留裸列名，MySQL 不允许限定左值）。PG 血统（`excluded`）与 SQLite 不受影响、忽略 `Target`。**离线金样此前钉的正是这句有歧义的文本**（`BulkWriteLayerTests`/`InsertOrUpdateLayerTests`/`MySqlDialectTests` 四处），已同步改为限定形。判据：离线 1752 全绿、活库 MySQL `BulkWritePathTests` 22/0（此前 5 红）。
 
 ## 11.0.0 — 2026-11-18

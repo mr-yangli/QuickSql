@@ -557,7 +557,9 @@ public static class EntityContractFactory
     }
 
     static string DefaultIndexName(string entityName, IReadOnlyList<string> memberNames)
-        => "IX_" + entityName + "_" + string.Join("_", memberNames);
+        // 交给 IndexNaming：原名一路拼到底没有上限，四列以上就会撞 MySQL 的 64（拒建）与 PostgreSQL 的 63
+        // （截断后契约与库对不上号）。短名逐字不变，只有超长的才按成员边界裁 + 全名哈希。
+        => IndexNaming.Name(entityName, memberNames);
 
     /// <summary>成员名换算成列名。declaration 说这句话是谁的（索引 IX_x / 引用导航 Customer）——
     /// 换不成列名时，消息要指回声明本身，而不是只报一个属性名。</summary>
