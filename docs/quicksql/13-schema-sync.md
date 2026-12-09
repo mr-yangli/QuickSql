@@ -104,7 +104,7 @@ services.AddQuickSqlOrmAotSafe(DbKind.Sqlite, cs, SqliteFactory.Instance,
     QuickSqlGeneratedMetadata.TryGet, generatedTypes: QuickSqlGeneratedMetadata.AllTypes);
 ```
 
-清单是**全量**的：给了它，同步就按本程序集里所有生成实体建表，包括你从没打算在这一座库上同步的那些（写了配置里没有的 `[DataSource]` 集群名的实体会让同步在开始时抛）。要只同步一部分，就别给清单（退回惰性账），或者递自己筛过的一份 `IReadOnlyList<Type>`。G1-only 注册表会自动剔掉被 Fluent 配置过的实体——那一档没有兜底，它们解析时会当场抛。
+清单是**全量**的：给了它，同步就按本程序集里所有生成实体建表，包括你从没打算在这一座库上同步的那些（写了配置里没有的 `[DataSource]` 集群名的实体会让同步在开始时抛——这一格不是推演：把样例的注册口换成 `GeneratedEntityCatalog.Shared` 后，现场第一条就是 `集群 report 不在册（在册的是 main）`，因为那座库里有个实体住 report 集群）。要只同步一部分，就别给清单（退回惰性账），或者递自己筛过的一份 `IReadOnlyList<Type>`。多库各一座模块的宿主，正解是**每座库各建一颗 `GeneratedEntityCatalog`、只把属于它的模块登记进去**（见下面多程序集那一段），而不是把 `Shared` 交给每一座。G1-only 注册表会自动剔掉被 Fluent 配置过的实体——那一档没有兜底，它们解析时会当场抛。
 
 **多程序集宿主（模块库各自带实体）**：不必逐座传 `TryGet` + `AllTypes`。生成器在每份产出里带一次自登记——`[ModuleInitializer]` 里一行静态调用，把本汇编的 `Facts` 落进进程级 `GeneratedEntityCatalog.Shared`，零反射、与 provider 侧那一行注册同一手法。注册口改吃这颗目录：
 
