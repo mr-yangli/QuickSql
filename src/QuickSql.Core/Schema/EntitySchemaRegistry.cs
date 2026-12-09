@@ -24,13 +24,9 @@ public sealed class EntitySchemaRegistry : IEntitySchemaRegistry, IEntitySchemaC
     static readonly MethodInfo BoxReader =
         typeof(EntitySchemaRegistry).GetMethod(nameof(WrapReader), BindingFlags.NonPublic | BindingFlags.Static)!;
 
-    static readonly MethodInfo BoxValidator =
-        typeof(EntitySchemaRegistry).GetMethod(nameof(WrapValidator), BindingFlags.NonPublic | BindingFlags.Static)!;
-
     readonly TypeTable<object> _schemas = new();
     readonly TypeTable<object> _validators = new();
     readonly TypeTable<Func<DbDataReader, ReadPlan, object>> _readDelegates = new();
-    readonly TypeTable<Action<object, List<ValidationFailure>>> _validateDelegates = new();
     readonly TypeTable<byte> _resolvedTypes = new();
 
     public EntitySchemaRegistry(ContractResolver resolver, EntitySchemaOptions? options = null)
@@ -79,27 +75,7 @@ public sealed class EntitySchemaRegistry : IEntitySchemaRegistry, IEntitySchemaC
     /// <see cref="IBoxedEntityAccessor"/>，取出来转个口即可，而 schema 按类型缓存在 <c>_schemas</c> 里。</summary>
     public IBoxedEntityAccessor Accessors(Type clrType) => (IBoxedEntityAccessor)SchemaHandle(clrType);
 
-    /// <summary>跟踪器里存的是 object，所以校验也要一个非泛型口。反射只在第一次取用时发生，
-    /// 之后与泛型口走同一条已编译路径。</summary>
-    public Action<object, List<ValidationFailure>> ValidateDelegate(Type clrType)
-        => _validateDelegates.GetOrAdd(
-            clrType,
-            static (type, self) => (Action<object, List<ValidationFailure>>)BoxValidator
-                .MakeGenericMethod(type)
-                .Invoke(null, [self.ValidatorHandle(type)])!,
-            this);
-
-    public bool TryValidate(Type clrType, object entity, List<ValidationFailure> failures)
-    {
-        var before = failures.Count;
-        ValidateDelegate(clrType)(entity, failures);
-
-        return failures.Count == before;
-    }
-
     object SchemaHandle(Type clrType) => _schemas.GetOrAdd(clrType, static (type, self) => self.Build(type), this);
-
-    object ValidatorHandle(Type clrType) => _validators.GetOrAdd(clrType, static (type, self) => self.BuildValidator(type), this);
 
     [UnconditionalSuppressMessage("ReflectionAnalysis", "IL2067:UnrecognizedValueHandling",
         Justification = "G2 兜底路径要求实体带公共属性，这是契约而非反射猜测；G1 生成路径不会走到这里。")]
@@ -119,9 +95,6 @@ public sealed class EntitySchemaRegistry : IEntitySchemaRegistry, IEntitySchemaC
 
     static Func<DbDataReader, ReadPlan, object> WrapReader<T>(IEntityTypeSchema<T> schema) where T : class
         => (reader, plan) => schema.Reader(reader, plan);
-
-    static Action<object, List<ValidationFailure>> WrapValidator<T>(IEntityValidator<T> validator) where T : class
-        => (entity, failures) => validator.TryValidate((T)entity, failures);
 
     sealed class NullValidator<T> : IEntityValidator<T> where T : class
     {

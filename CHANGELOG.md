@@ -48,6 +48,11 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
   **未一并处理（诚实记账）**：`PK_<表>` 的名字散在 9 颗 provider 的 `*CodeFirst` 里各自拼（`OracleCodeFirst` 的注释早就点出「长表名会超，但 SPI 没有库版本那一格」），本次没动——它需要把上限收进 `ICodeFirstDialect` 或 `IdentifierPolicy` 再逐家改，是另一件事。见证：新增 `IndexNamingTests` 5 例（短名逐字不变、63/64 边界含端点、词边界、无连续下划线、确定性、近邻不撞、荒谬表名仍 ≤63）+ 离线 `QuickSql.Tests.Dialects` **1767 全绿**（黄金样本未受影响），`QuickSql.slnx` Debug 构建零错误。
 - **MySQL upsert 的 `Id` 列歧义（1052）**（2026-11-30，跨 provider 活库验跑出）：`MySqlBulk.UpsertClause` 生成的 8.0.19+ 行别名句尾 `` `col` = IF(`Id` = `fs`.`Id`, `fs`.`col`, `col`) `` 里，判据与"保持原值"那一支用的是**裸** `Id`/`col`，而行别名 `fs` 也带同名列 → MySQL 报 `Column 'Id' in field list is ambiguous`，`UpdateRange(...).WithBulk(Upsert)` 与 `InsertOrUpdate` 在活库 MySQL 上整批失败。修法：`UpsertColumns` 增 `Target` 字段（内核按 `INSERT INTO` 实际写出的目标表标识符交下），MySqlBulk 把既有行那一侧的引用限定成 `` `表`.`列` ``（赋值左值仍留裸列名，MySQL 不允许限定左值）。PG 血统（`excluded`）与 SQLite 不受影响、忽略 `Target`。**离线金样此前钉的正是这句有歧义的文本**（`BulkWriteLayerTests`/`InsertOrUpdateLayerTests`/`MySqlDialectTests` 四处），已同步改为限定形。判据：离线 1752 全绿、活库 MySQL `BulkWritePathTests` 22/0（此前 5 红）。
 
+### 移除
+
+- **G2 注册表上两颗没人调用的公开成员**（2026-12-09）：`EntitySchemaRegistry.ValidateDelegate(Type)` 与 `TryValidate(Type, object, List<ValidationFailure>)` 不在 `IEntitySchemaRegistry` 上，src / tests / benchmarks / samples 全库零调用；连同只服务它们的 `BoxValidator`、`WrapValidator`、`_validateDelegates`、`ValidatorHandle` 一并删掉（共 27 行）。**破坏性**：直接调过这两个成员的消费方要改走 `Validator<T>().TryValidate(entity, failures)`。写前校验的落点一字未动——`InsertEngine` / `UpdateEngine` 走的就是 `Validator<T>()`。判据：`QuickSql.slnx` 构建零错误、离线 `QuickSql.Tests.Dialects` **1772 全绿**。
+  - **没顺手动的一颗**：`IBoxedEntityValidator`（生成的校验器实现它）今天同样零消费者，但它是 `QuickSql.Abstractions` 的公开接口、且生成器在产出实现，删它是另一笔破坏性改动，留给下一轮定。
+
 ## 11.0.0 — 2026-11-18
 
 ### 新增
