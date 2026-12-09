@@ -346,6 +346,24 @@ static class EntityFactsWriter
         b.AppendLine("        metadata = null;")
          .AppendLine("        return false;")
          .AppendLine("    }")
+         .AppendLine()
+         .AppendLine("    /// <summary>本程序集里全部走 G1 的实体类型。注册表拿到这份清单就能枚举要同步的表，")
+         .AppendLine("    /// 不必等运行期把每个实体先触一遍——那是反射档才有的形状（反射看不见没被碰过的类型）。")
+         .AppendLine("    /// 按类型全名排定：结构同步的建表次序因此与源码里的声明次序无关，脚本逐字可复现。</summary>")
+         .AppendLine("    public static global::System.Collections.Generic.IReadOnlyList<global::System.Type> AllTypes { get; } =")
+         .AppendLine("    [");
+
+        var entities = new List<string>(models.Count);
+
+        foreach (var model in models)
+            entities.Add(model.Entity);
+
+        entities.Sort(StringComparer.Ordinal);
+
+        foreach (var entity in entities)
+            b.AppendLine("        typeof(" + entity + "),");
+
+        b.AppendLine("    ];")
          .AppendLine("}");
 
         return b.ToString();

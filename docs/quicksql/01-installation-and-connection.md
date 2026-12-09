@@ -69,7 +69,8 @@ var orm = new QuickSqlOrm(new QuickSqlOrmOptions
 这条路径构造期零反射。更进一步的干净口是把生成器产出的实体注册表交给构造器（`Select<T>()` 等入口不再带反射税标注）：
 
 ```csharp
-var schemas = new GeneratedEntitySchemaRegistry(provider, QuickSql.Generated.QuickSqlGeneratedMetadata.TryGet);
+var schemas = new GeneratedEntitySchemaRegistry(provider, QuickSql.Generated.QuickSqlGeneratedMetadata.TryGet,
+    generatedTypes: QuickSql.Generated.QuickSqlGeneratedMetadata.AllTypes);   // 结构同步不必先触一遍每个实体，见 13 篇 §4
 var orm = new QuickSqlOrm(options, schemas);
 ```
 

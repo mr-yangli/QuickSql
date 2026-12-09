@@ -31,14 +31,51 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IEnti
     /// （启动期"先 Sync 后写"的顺序下症状是运行期"表不存在"）。登记放在只跑一次的工厂里，命中路径零额外成本。</summary>
     readonly TypeTable<byte> _g1Types = new();
 
+    /// <summary>生成器交来的编译期实体清单（QuickSqlGeneratedMetadata.AllTypes）。给了它，同步就覆盖
+    /// 每一张生成表而不用运行期先触一遍；不给就退回"解析过谁算谁"的惰性账。被 Fluent 配置过的实体
+    /// 照旧进册——这一档它们走兜底解析，兜底认得 Fluent。</summary>
+    readonly IReadOnlyList<Type>? _generatedTypes;
+
     public IReadOnlyCollection<Type> RegisteredTypes
-        => _g1Types.Count == 0
-            ? _fallback.RegisteredTypes
-            : [.. _g1Types.Keys, .. _fallback.RegisteredTypes];
+    {
+        get
+        {
+            if (_generatedTypes is not { Count: > 0 } generated)
+                return _g1Types.Count == 0
+                    ? _fallback.RegisteredTypes
+                    : [.. _g1Types.Keys, .. _fallback.RegisteredTypes];
+
+            var result = new List<Type>(generated.Count);
+
+            foreach (var type in generated)
+                result.Add(type);
+
+            foreach (var type in _g1Types.Keys)
+                if (!result.Contains(type))
+                    result.Add(type);
+
+            foreach (var type in _fallback.RegisteredTypes)
+                if (!result.Contains(type))
+                    result.Add(type);
+
+            return result;
+        }
+    }
     readonly bool _integralPrimaryKeyAutoIncrement;
     readonly int? _defaultStringLength;
 
     public GeneratedEntitySchemaRegistry(IDbProvider provider, GeneratedEntityLookup lookup, EntitySchemaOptions? options = null, ModelConfiguration? model = null,
+        bool integralPrimaryKeyAutoIncrement = true, int? defaultStringLength = null)
+        : this(provider, lookup, generatedTypes: null, options, model, integralPrimaryKeyAutoIncrement, defaultStringLength)
+    {
+    }
+
+    /// <summary>带编译期实体清单的构造（<c>QuickSqlGeneratedMetadata.AllTypes</c>）。第三颗参数没有缺省值：
+    /// 实测两种写法各破一格——给它缺省值，任何"用具名参数调用而没点名 generatedTypes"的既有调用（如
+    /// <c>model: model</c>）会在两个重载之间撞 CS0121；不给缺省值，按位置传 null 字面量的调用撞 CS0121。
+    /// 具名那一格在本仓与 DI 里是常态，位置 null 那一格本仓一个都没有，所以取这一版。</summary>
+    public GeneratedEntitySchemaRegistry(IDbProvider provider, GeneratedEntityLookup lookup, IReadOnlyList<Type>? generatedTypes,
+        EntitySchemaOptions? options = null, ModelConfiguration? model = null,
         bool integralPrimaryKeyAutoIncrement = true, int? defaultStringLength = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
@@ -49,6 +86,7 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IEnti
         Options = options ?? new EntitySchemaOptions();
         _integralPrimaryKeyAutoIncrement = integralPrimaryKeyAutoIncrement;
         _defaultStringLength = defaultStringLength;
+        _generatedTypes = generatedTypes;
         Resolver = new ContractResolver(provider, model, integralPrimaryKeyAutoIncrement, defaultStringLength);
         _fallback = new EntitySchemaRegistry(Resolver, Options);
     }

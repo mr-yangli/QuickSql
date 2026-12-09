@@ -67,7 +67,9 @@ public interface IEntitySchemaRegistry
     /// 而这几条路的类型是运行期从契约上拿到的。</summary>
     IBoxedEntityAccessor Accessors(Type clrType);
 
-    /// <summary>已解析过的所有实体类型。用于 SyncStructure 等需要枚举全部实体的场景。</summary>
+    /// <summary>在册的实体类型，用于 SyncStructure 等需要枚举全部实体的场景。反射档只有"解析过谁算谁"
+    /// 这一份惰性账；G1 档若给了生成器的编译期清单（<c>QuickSqlGeneratedMetadata.AllTypes</c>），则清单与
+    /// 惰性账取并集——生成表不必先被触及就同步得到。</summary>
     IReadOnlyCollection<Type> RegisteredTypes { get; }
 }
 

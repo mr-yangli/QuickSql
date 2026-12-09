@@ -155,6 +155,18 @@ public sealed class GeneratorDiagnosticTests
         Assert.Contains("QuickSqlGeneratedMetadata.g.cs", run.AddedSources);
     }
 
+    [Fact]
+    public void The_lookup_carries_the_compile_time_type_list()
+    {
+        var run = CompileTimeProbe.Probe(CleanEntitySource);
+
+        var lookup = run.Text("QuickSqlGeneratedMetadata.g.cs");
+
+        // 结构同步靠这份清单枚举生成表：没有它，运行期得把每个实体先触一遍才同步得到。
+        Assert.Contains("AllTypes", lookup, StringComparison.Ordinal);
+        Assert.Contains("typeof(global::CompileTimeSamples.CleanOrder)", lookup, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(ConflictingLengthsSource)]
     [InlineData(IndexOnUnmappedMemberSource)]

@@ -30,9 +30,30 @@ public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry, IEntityS
     /// RegisteredTypes 枚举要同步的表，只透传"解析过哪些"会让启动期 Sync 静默交回 Empty。</summary>
     readonly TypeTable<byte> _registered = new();
 
+    /// <summary>生成器交来的编译期实体清单（QuickSqlGeneratedMetadata.AllTypes）。这一档没有兜底，
+    /// 所以清单里解析不了的（被 Fluent 配置过）不能进册——SyncStructure 与 ContractByTableName
+    /// 都会对在册的每一只调 Contract，那一只会当场抛。其余照单全收，不必运行期先触一遍。</summary>
+    readonly IReadOnlyList<Type>? _generatedTypes;
+
     public G1OnlyEntitySchemaRegistry(
         IDbProvider provider,
         GeneratedEntityLookup lookup,
+        EntitySchemaOptions? options = null,
+        ModelConfiguration? model = null,
+        bool integralPrimaryKeyAutoIncrement = true,
+        int? defaultStringLength = null)
+        : this(provider, lookup, generatedTypes: null, options, model, integralPrimaryKeyAutoIncrement, defaultStringLength)
+    {
+    }
+
+    /// <summary>带编译期实体清单的构造（<c>QuickSqlGeneratedMetadata.AllTypes</c>）。第三颗参数没有缺省值：
+    /// 实测两种写法各破一格——给它缺省值，任何"用具名参数调用而没点名 generatedTypes"的既有调用（如
+    /// <c>model: model</c>）会在两个重载之间撞 CS0121；不给缺省值，按位置传 null 字面量的调用撞 CS0121。
+    /// 具名那一格在本仓与 DI 里是常态，位置 null 那一格本仓一个都没有，所以取这一版。</summary>
+    public G1OnlyEntitySchemaRegistry(
+        IDbProvider provider,
+        GeneratedEntityLookup lookup,
+        IReadOnlyList<Type>? generatedTypes,
         EntitySchemaOptions? options = null,
         ModelConfiguration? model = null,
         bool integralPrimaryKeyAutoIncrement = true,
@@ -47,6 +68,7 @@ public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry, IEntityS
         Options = options ?? new EntitySchemaOptions();
         _integralPrimaryKeyAutoIncrement = integralPrimaryKeyAutoIncrement;
         _defaultStringLength = defaultStringLength;
+        _generatedTypes = generatedTypes;
     }
 
     public EntitySchemaOptions Options { get; }
@@ -54,7 +76,34 @@ public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry, IEntityS
     public bool IntegralPrimaryKeyAutoIncrement => _integralPrimaryKeyAutoIncrement;
     public int? DefaultStringLength => _defaultStringLength;
 
-    public IReadOnlyCollection<Type> RegisteredTypes => _registered.Keys;
+    public IReadOnlyCollection<Type> RegisteredTypes
+    {
+        get
+        {
+            if (_generatedTypes is not { Count: > 0 } generated)
+                return _registered.Keys;
+
+            var result = new List<Type>(generated.Count);
+
+            foreach (var type in generated)
+                if (CanResolve(type) && !result.Contains(type))
+                    result.Add(type);
+
+            foreach (var type in _registered.Keys)
+                if (!result.Contains(type))
+                    result.Add(type);
+
+            return result;
+        }
+    }
+
+    /// <summary>进册的判据与 <see cref="Facts"/> 的拒绝判据是同一对——两处各写一份就会漂成
+    /// "同步看得见它、解析却拒它"那种半截绿。</summary>
+    bool CanResolve(Type clrType) => !IsFluent(clrType) && Generated(clrType) is not null;
+
+    bool IsFluent(Type clrType) => _model?.Find(clrType) is not null;
+
+    GeneratedEntityMetadata? Generated(Type clrType) => _lookup(clrType, out var metadata) ? metadata : null;
 
     public EntityContract Contract(Type clrType)
         => _contracts.GetOrAdd(clrType, static (type, self) => self.BuildContract(type), this);
@@ -87,18 +136,16 @@ public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry, IEntityS
     /// 与 GeneratedEntitySchemaRegistry.Find 同一条判据，只是那一颗退回 G2，这一颗拒绝。</summary>
     GeneratedEntityMetadata Facts(Type clrType)
     {
-        if (_model?.Find(clrType) is not null)
+        if (IsFluent(clrType))
             throw new NotSupportedException(
                 $"实体 {clrType.Name} 有 Fluent 配置（ModelConfiguration），G1-only 注册表拒绝接管：生成器看不见运行期覆写，" +
                 "接管就会把高优先层的配置静默吃掉。请去掉该实体的 Fluent 配置，或换 GeneratedEntitySchemaRegistry（G1 优先、G2 兜底）。");
 
-        if (!_lookup(clrType, out var metadata) || metadata is null)
-            throw new NotSupportedException(
-                $"实体 {clrType.Name} 不在 G1 生成事实册里（QuickSql003）：可能没标注 [Table]、有基类、无公共无参构造器、" +
-                "含 init/受限 set 属性或是泛型实体。G1-only 注册表没有反射兜底：请让实体满足 G1 条件（编译期 QuickSql003 诊断会点名原因），" +
-                "或换 GeneratedEntitySchemaRegistry / EntitySchemaRegistry（反射档，trim/AOT 下带 RUC/RDC 税）。");
-
-        return metadata;
+        return Generated(clrType)
+               ?? throw new NotSupportedException(
+                   $"实体 {clrType.Name} 不在 G1 生成事实册里（QuickSql003）：可能没标注 [Table]、有基类、无公共无参构造器、" +
+                   "含 init/受限 set 属性或是泛型实体。G1-only 注册表没有反射兜底：请让实体满足 G1 条件（编译期 QuickSql003 诊断会点名原因），" +
+                   "或换 GeneratedEntitySchemaRegistry / EntitySchemaRegistry（反射档，trim/AOT 下带 RUC/RDC 税）。");
     }
 
     /// <summary>编译期事实 + provider 那一半 = 最终契约。与 G2/G1 混合档共用同一个收尾器，

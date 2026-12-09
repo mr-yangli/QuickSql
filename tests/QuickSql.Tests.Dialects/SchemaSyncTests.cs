@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations.Schema;
 using QuickSql.Core.Schema;
+using QuickSql.Generated;
 using QuickSql.Providers;
 using QuickSql.Schema;
 using QuickSql.TestInfra;
@@ -72,6 +73,27 @@ public sealed class SchemaSyncTests
         {
             Environment.SetEnvironmentVariable("DOTNET_ENVIRONMENT", oldEnv);
         }
+    }
+
+    [Fact]
+    public void Script_syncs_a_listed_type_without_touching_it()
+    {
+        var provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
+        var schemas = new GeneratedEntitySchemaRegistry(provider, QuickSqlGeneratedMetadata.TryGet,
+            generatedTypes: [typeof(Order)]);
+
+        var orm = new QuickSqlOrm(new QuickSqlOrmOptions
+        {
+            Provider = provider,
+            ConnectionString = "Server=(localdb)\\fake;Database=test;",
+            SchemaSync = SchemaSyncPolicy.Script,
+        }, schemas);
+
+        // 一次都没碰过 Order：清单进了注册表，同步就看得见它。
+        var result = orm.SyncStructure();
+
+        Assert.Contains("QuickSqlOrder", result.CreatedTables);
+        Assert.Contains("CREATE TABLE", result.Ddl);
     }
 
     static QuickSqlOrm BuildOrm(SchemaSyncPolicy policy, bool force = false)

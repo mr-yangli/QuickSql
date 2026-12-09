@@ -96,6 +96,45 @@ public sealed class G1OnlyRegistryTests
     }
 
     [Fact]
+    public void The_generated_type_list_registers_every_generated_entity_without_touching()
+    {
+        var registry = new G1OnlyEntitySchemaRegistry(Provider, QuickSqlGeneratedMetadata.TryGet,
+            generatedTypes: QuickSqlGeneratedMetadata.AllTypes);
+
+        Assert.Contains(typeof(Order), registry.RegisteredTypes);
+        Assert.Contains(typeof(Customer), registry.RegisteredTypes);
+        Assert.DoesNotContain(typeof(NotGenerated), registry.RegisteredTypes);
+    }
+
+    [Fact]
+    public void The_generated_type_list_steps_aside_for_fluent_configured_entities()
+    {
+        // 这一档没有兜底：Fluent 配置过的实体在 Contract 时当场抛，所以它不能进册——
+        // SchemaSyncer 与 ContractByTableName 都会对在册的每一只调 Contract。
+        var model = new ModelConfiguration();
+        model.Entity<Order>().ToTable("QuickSqlOrderRenamed");
+
+        var registry = new G1OnlyEntitySchemaRegistry(Provider, QuickSqlGeneratedMetadata.TryGet, model: model,
+            generatedTypes: QuickSqlGeneratedMetadata.AllTypes);
+
+        Assert.DoesNotContain(typeof(Order), registry.RegisteredTypes);
+        Assert.Contains(typeof(Customer), registry.RegisteredTypes);
+    }
+
+    [Fact]
+    public void The_mixed_registry_lists_generated_types_and_keeps_fluent_on_the_fallback()
+    {
+        var model = new ModelConfiguration();
+        model.Entity<Order>().ToTable("QuickSqlOrderRenamed");
+
+        var registry = new GeneratedEntitySchemaRegistry(Provider, QuickSqlGeneratedMetadata.TryGet, model: model,
+            generatedTypes: QuickSqlGeneratedMetadata.AllTypes);
+
+        Assert.Contains(typeof(Order), registry.RegisteredTypes);
+        Assert.Equal("QuickSqlOrderRenamed", registry.Contract<Order>().Table.Name);
+    }
+
+    [Fact]
     public void A_failed_reflected_resolution_does_not_register_the_type()
     {
         var registry = new EntitySchemaRegistry(new ContractResolver(Provider));

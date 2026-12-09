@@ -12,6 +12,18 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
 
 ### 变更
 
+- **G1 程序集不再需要"同步前把每个实体触一遍"**（2026-12-09）：源生成器新增 `QuickSqlGeneratedMetadata.AllTypes`（编译期实体清单，按类型全名排定）；两个 G1 注册表与 `AddQuickSqlOrmAotSafe` 各**新增一个重载**（`generatedTypes` 一格），**既有签名一字未动**——新增可选形参会换掉方法签名，已编译的 11.0.0 消费方升级后会 `MissingMethodException`，那是破坏性变更，不该由一个"省几行启动代码"的功能背。给了清单，`SyncStructure` 就覆盖每一张生成表——原先那行 `_ = orm.Schemas.Contract(typeof(Customer));` 是反射档才需要的形状（反射看不见没被碰过的类型），生成器编译期就看得见。
+  - **清单是全量的**：给了它，同步就按本程序集里所有生成实体建表，包括你从没打算在这座库上同步的（写了配置里没有的 `[DataSource]` 集群名的实体会让同步在开始时抛）。要只同步一部分就别给（退回"解析过谁算谁"的惰性账）或递自己筛过的一份。G1-only 注册表会自动剔掉被 Fluent 配置过的实体（那一档没有兜底，它们解析时当场抛）；混合档照收，走兜底解析，Fluent 仍赢。G2 反射路径一字未动。
+  - **源码兼容的边角（逐格实测）**：两个重载只差 `generatedTypes` 这一格，这颗参数给不给缺省值各破一格——
+    | 调用形状 | 无缺省值（本次采用） | 有缺省值 |
+    | --- | --- | --- |
+    | `new R(provider, lookup)` | 通过 | 通过 |
+    | `new R(provider, lookup, options: null)`（具名、没点名新参数） | 通过 | **CS0121** |
+    | `new R(provider, lookup, null)`（位置 null 字面量） | **CS0121** | 通过 |
+    | `new R(provider, lookup, generatedTypes: list)` | 通过 | 通过 |
+    具名那一格在本仓与 DI 里是常态（`model: model`、`configure: …`），位置 null 那一格本仓一个都没有，所以取"无缺省值"：唯一会被碰到的既有调用形状是按位置传 null 字面量，写成具名（`options: null` / `configure: null`）即可。
+  - 见证：离线 `QuickSql.Tests.Dialects` **1772 全绿**（新增 5 例：生成器产出清单、G1-only 清单进册、Fluent 实体让位、混合档清单 + Fluent 仍走兜底、Script 档同步到没碰过的类型）；编译产物反射核过：两个注册表与 DI 口的既有签名都在。
+
 - **P1 性能批落地：读侧四项 + 写侧两项（变体记忆化、读侧参数表、DTO 零装箱、原生 SQL 形状缓存、SaveChanges 删除合批、同掩码 UPDATE 文本复用）**（2026-11-30，性能/低分配倡议）：六项均已静态核实后动手，BDN 分配见证（计时噪声 ±30–68% 不作判据，以 Alloc Ratio 为准）+ 离线册 1752 全绿 + SQLite 集成 299/0 失败/53 跳过。
   - **P1-1 查询变体记忆化**：`QueryEngine` 的 `_capped/_any/_count/_totalCount` 四槽按 `ReferenceEquals(model)`+FilterVersion 记忆化，`Effective()` 在无过滤器时缓存基模型（§10.7 闭包新鲜度），同一链反复 First/Any/Count 不再每执行重建派生模型。
   - **P1-2 读侧参数表**：`QueryCompiler.EstimateParameterCount` 递归 AST 精确数 ParameterValue 节点，四处读写器（Build/拆分批量读/LoadingFilter/TreeFirstSql）改走容量式 `ParameterTable`（零记录 struct 表）。见证 `ReadParamBench`（256 参 IN）：39.41→33.31 KB/op（Alloc Ratio 0.85，−15.4%），Gen0 4.82→4.07。

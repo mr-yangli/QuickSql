@@ -168,6 +168,21 @@ public static class QuickSqlServiceCollectionExtensions
         DbProviderFactory driverFactory,
         GeneratedEntityLookup lookup,
         Action<QuickSqlOrmBuilder>? configure = null)
+        => AddQuickSqlOrmAotSafe(services, kind, connectionString, driverFactory, lookup, generatedTypes: null, configure);
+
+    /// <summary>带编译期实体清单的重载（<c>QuickSqlGeneratedMetadata.AllTypes</c>）：给了它，结构同步就覆盖
+    /// 每一张生成表，不必在启动期把每个实体先触一遍（不给则退回"解析过谁算谁"）。第六颗参数没有缺省值：
+    /// 实测两种写法各破一格——给它缺省值，任何"用具名参数调用而没点名 generatedTypes"的既有调用（如
+    /// <c>configure: …</c>）会在两个重载之间撞 CS0121；不给缺省值，按位置传 null 字面量的调用撞 CS0121。
+    /// 具名那一格是常态，位置 null 那一格本仓一个都没有，所以取这一版。</summary>
+    public static IServiceCollection AddQuickSqlOrmAotSafe(
+        this IServiceCollection services,
+        DbKind kind,
+        string connectionString,
+        DbProviderFactory driverFactory,
+        GeneratedEntityLookup lookup,
+        IReadOnlyList<Type>? generatedTypes,
+        Action<QuickSqlOrmBuilder>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(driverFactory);
         ArgumentNullException.ThrowIfNull(lookup);
@@ -175,7 +190,7 @@ public static class QuickSqlServiceCollectionExtensions
         var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionString = connectionString, DriverFactory = driverFactory };
         configure?.Invoke(builder);
 
-        return RegisterAotSafeCore(services, builder, lookup);
+        return RegisterAotSafeCore(services, builder, lookup, generatedTypes);
     }
 
     /// <summary>AOT-safe 注册口（连接串按请求解析，多租户每库一串）。其余口径与静态串那一颗相同：
@@ -187,6 +202,17 @@ public static class QuickSqlServiceCollectionExtensions
         DbProviderFactory driverFactory,
         GeneratedEntityLookup lookup,
         Action<QuickSqlOrmBuilder>? configure = null)
+        => AddQuickSqlOrmAotSafe(services, kind, connectionStringFactory, driverFactory, lookup, generatedTypes: null, configure);
+
+    /// <summary>带编译期实体清单的重载，语义与静态串那一颗相同。</summary>
+    public static IServiceCollection AddQuickSqlOrmAotSafe(
+        this IServiceCollection services,
+        DbKind kind,
+        Func<IServiceProvider, string> connectionStringFactory,
+        DbProviderFactory driverFactory,
+        GeneratedEntityLookup lookup,
+        IReadOnlyList<Type>? generatedTypes,
+        Action<QuickSqlOrmBuilder>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(connectionStringFactory);
         ArgumentNullException.ThrowIfNull(driverFactory);
@@ -195,7 +221,7 @@ public static class QuickSqlServiceCollectionExtensions
         var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionStringFactory = connectionStringFactory, DriverFactory = driverFactory };
         configure?.Invoke(builder);
 
-        return RegisterAotSafeCore(services, builder, lookup);
+        return RegisterAotSafeCore(services, builder, lookup, generatedTypes);
     }
 
     [RequiresUnreferencedCode("注册路径含 G2 兜底构造器与 DriverRegistry 反射。")]
@@ -215,7 +241,8 @@ public static class QuickSqlServiceCollectionExtensions
 
     /// <summary>AOT-safe 的登记段：provider 由显式工厂经 ProviderRegistry 的编译期登记表构造（零反射），
     /// 注册表是 G1-only。Model 仍传下去——不是用来解析，是用来拒绝：Fluent 配置过的实体在 G1-only 档当场抛。</summary>
-    static IServiceCollection RegisterAotSafeCore(IServiceCollection services, QuickSqlOrmBuilder builder, GeneratedEntityLookup lookup)
+    static IServiceCollection RegisterAotSafeCore(IServiceCollection services, QuickSqlOrmBuilder builder, GeneratedEntityLookup lookup,
+        IReadOnlyList<Type>? generatedTypes)
         => RegisterCommon(services, builder,
             sp =>
             {
@@ -225,7 +252,7 @@ public static class QuickSqlServiceCollectionExtensions
                 return provider;
             },
             sp => new G1OnlyEntitySchemaRegistry(sp.GetRequiredService<IDbProvider>(), lookup,
-                model: builder.Model, defaultStringLength: builder.DefaultStringLength));
+                model: builder.Model, defaultStringLength: builder.DefaultStringLength, generatedTypes: generatedTypes));
 
     /// <summary>两条注册路共用的登记段：校验、provider/注册表 Singleton、options 与 orm Scoped。
     /// 本身不带标注——反射税由调用方注入的两颗工厂各自携带（G2 路在 RegisterCore 的标注里，

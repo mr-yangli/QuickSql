@@ -81,7 +81,9 @@ result.SkippedNullabilityTightening;    // 被存量空值挡住的收紧 ALTER
 
 ## 4. 类型注册
 
-同步的是注册表里**已进册**的实体类型；注册表是惰性的（第一次被 `Select`/`Set`/`Contract` 触及才进册）。同步前把全部实体触一遍：
+同步的是注册表里**在册**的实体类型。两档注册表进册的方式不同：
+
+**G2（反射）注册表是惰性的**——第一次被 `Select`/`Set`/`Contract` 触及才进册，反射看不见没被碰过的类型，所以同步前要把全部实体触一遍：
 
 ```csharp
 _ = orm.Schemas.Contract(typeof(Customer));
@@ -89,6 +91,20 @@ _ = orm.Schemas.Contract(typeof(Order));
 _ = orm.Schemas.Contract(typeof(OrderItem));
 await orm.SyncStructureAsync();
 ```
+
+**G1（源生成器）那一档不必**：生成器在编译期就知道本程序集里全部走 G1 的实体，把这份清单一起交给注册表，同步就覆盖每一张生成表——新增实体不用回来改这一段：
+
+```csharp
+var schemas = new GeneratedEntitySchemaRegistry(provider,
+    QuickSql.Generated.QuickSqlGeneratedMetadata.TryGet,
+    generatedTypes: QuickSql.Generated.QuickSqlGeneratedMetadata.AllTypes);
+
+// DI 的 AOT-safe 口同一格：
+services.AddQuickSqlOrmAotSafe(DbKind.Sqlite, cs, SqliteFactory.Instance,
+    QuickSqlGeneratedMetadata.TryGet, generatedTypes: QuickSqlGeneratedMetadata.AllTypes);
+```
+
+清单是**全量**的：给了它，同步就按本程序集里所有生成实体建表，包括你从没打算在这一座库上同步的那些（写了配置里没有的 `[DataSource]` 集群名的实体会让同步在开始时抛）。要只同步一部分，就别给清单（退回惰性账），或者递自己筛过的一份 `IReadOnlyList<Type>`。G1-only 注册表会自动剔掉被 Fluent 配置过的实体——那一档没有兜底，它们解析时会当场抛。
 
 ## 5. 多集群
 
