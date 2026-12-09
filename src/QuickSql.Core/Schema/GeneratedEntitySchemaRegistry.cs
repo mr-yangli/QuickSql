@@ -36,11 +36,16 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IEnti
     /// 照旧进册——这一档它们走兜底解析，兜底认得 Fluent。</summary>
     readonly IReadOnlyList<Type>? _generatedTypes;
 
+    /// <summary>跨程序集聚合目录（吃目录而不是吃一份清单时才有）。存的是目录本身而不是它的清单快照：
+    /// 模块库可以在本注册表构造之后才登场（生成物的自登记由首次触碰那座程序集触发），存快照就会把
+    /// 晚到的那座永久锁在册外——它该进的那张表就进不了下一次同步（症状见上面 _g1Types 那颗账）。</summary>
+    readonly GeneratedEntityCatalog? _catalog;
+
     public IReadOnlyCollection<Type> RegisteredTypes
     {
         get
         {
-            if (_generatedTypes is not { Count: > 0 } generated)
+            if ((_catalog?.Types ?? _generatedTypes) is not { Count: > 0 } generated)
                 return _g1Types.Count == 0
                     ? _fallback.RegisteredTypes
                     : [.. _g1Types.Keys, .. _fallback.RegisteredTypes];
@@ -89,6 +94,25 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IEnti
         _generatedTypes = generatedTypes;
         Resolver = new ContractResolver(provider, model, integralPrimaryKeyAutoIncrement, defaultStringLength);
         _fallback = new EntitySchemaRegistry(Resolver, Options);
+    }
+
+    /// <summary>吃跨程序集聚合目录的构造（<c>GeneratedEntityCatalog.Shared</c>）：取数口是目录那条链、清单是
+    /// 目录那份合并清单，两颗都活读，所以晚于本构造器登场的模块库也进得来。只加这一颗重载，
+    /// 既有签名一字不动——给既有构造器追加可选形参会换掉方法签名，已编译的消费方升级后是
+    /// <c>MissingMethodException</c>。null 目录在 <see cref="CatalogOf"/> 里抛 ArgumentNullException。</summary>
+    public GeneratedEntitySchemaRegistry(IDbProvider provider, GeneratedEntityCatalog catalog, EntitySchemaOptions? options = null,
+        ModelConfiguration? model = null, bool integralPrimaryKeyAutoIncrement = true, int? defaultStringLength = null)
+        : this(provider, CatalogOf(catalog), generatedTypes: null, options, model, integralPrimaryKeyAutoIncrement, defaultStringLength)
+    {
+        _catalog = catalog;
+    }
+
+    /// <summary>目录那一条链。先判 null 再取：基构造器里的实参会在派生构造器体之前求值，
+    /// 少了这一颗量具，null 目录红成 NullReferenceException 而不是指得出参数名的那一句。</summary>
+    static GeneratedEntityLookup CatalogOf(GeneratedEntityCatalog catalog)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        return catalog.Lookup;
     }
 
     /// <summary>退回口用的解析器。G1 命中的实体不会经过它。</summary>

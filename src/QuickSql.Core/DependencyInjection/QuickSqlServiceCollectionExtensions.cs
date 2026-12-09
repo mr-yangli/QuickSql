@@ -224,6 +224,49 @@ public static class QuickSqlServiceCollectionExtensions
         return RegisterAotSafeCore(services, builder, lookup, generatedTypes);
     }
 
+    /// <summary>吃跨程序集聚合目录的 AOT-safe 注册口（静态连接串）：多程序集宿主——模块库各自带实体、
+    /// 各自的生成物在模块初始化里登记进 <see cref="GeneratedEntityCatalog.Shared"/>——用它取代逐颗传
+    /// <c>TryGet</c> + <c>AllTypes</c>。注册表是同一颗 G1-only，只是取数口换成目录那条链、
+    /// 在册清单换成目录那份合并清单，两颗都活读：晚于注册登场的模块库也进得了同步。
+    /// 目录空（一座生成物都没挂）时它退化成"什么都不认"的那颗链：G1-only 对每颗类型照 QuickSql003 拒绝，
+    /// 不会静默放宽成反射档。既有签名一字不动（追加可选形参会换签名，见上面那颗重载的注）。</summary>
+    public static IServiceCollection AddQuickSqlOrmAotSafe(
+        this IServiceCollection services,
+        DbKind kind,
+        string connectionString,
+        DbProviderFactory driverFactory,
+        GeneratedEntityCatalog catalog,
+        Action<QuickSqlOrmBuilder>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(driverFactory);
+        ArgumentNullException.ThrowIfNull(catalog);
+
+        var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionString = connectionString, DriverFactory = driverFactory };
+        configure?.Invoke(builder);
+
+        return RegisterAotSafeCore(services, builder, catalog);
+    }
+
+    /// <summary>吃跨程序集聚合目录的 AOT-safe 注册口（连接串按请求解析，多租户每库一串）。
+    /// 其余口径与上一颗相同；按请求换串的宿主仍受 <see cref="QuickSqlOrmBuilder.Replicas"/> 那两道闸门管。</summary>
+    public static IServiceCollection AddQuickSqlOrmAotSafe(
+        this IServiceCollection services,
+        DbKind kind,
+        Func<IServiceProvider, string> connectionStringFactory,
+        DbProviderFactory driverFactory,
+        GeneratedEntityCatalog catalog,
+        Action<QuickSqlOrmBuilder>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(connectionStringFactory);
+        ArgumentNullException.ThrowIfNull(driverFactory);
+        ArgumentNullException.ThrowIfNull(catalog);
+
+        var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionStringFactory = connectionStringFactory, DriverFactory = driverFactory };
+        configure?.Invoke(builder);
+
+        return RegisterAotSafeCore(services, builder, catalog);
+    }
+
     [RequiresUnreferencedCode("注册路径含 G2 兜底构造器与 DriverRegistry 反射。")]
     [RequiresDynamicCode("注册路径含 G2 兜底构造器。")]
     static IServiceCollection RegisterCore(IServiceCollection services, QuickSqlOrmBuilder builder)
@@ -243,16 +286,26 @@ public static class QuickSqlServiceCollectionExtensions
     /// 注册表是 G1-only。Model 仍传下去——不是用来解析，是用来拒绝：Fluent 配置过的实体在 G1-only 档当场抛。</summary>
     static IServiceCollection RegisterAotSafeCore(IServiceCollection services, QuickSqlOrmBuilder builder, GeneratedEntityLookup lookup,
         IReadOnlyList<Type>? generatedTypes)
-        => RegisterCommon(services, builder,
-            sp =>
-            {
-                if (!ProviderRegistry.TryCreate(builder.Kind, builder.DriverFactory!, out var provider))
-                    throw new InvalidOperationException(
-                        $"DbKind.{builder.Kind} 未在 ProviderRegistry 中登记。可能原因：① 生成器 QuickSql.Generators 未作为 Analyzer 挂进编译；② 该 provider 程序集未被引用。");
-                return provider;
-            },
+        => RegisterCommon(services, builder, AotSafeProviderFactory(builder),
             sp => new G1OnlyEntitySchemaRegistry(sp.GetRequiredService<IDbProvider>(), lookup,
                 model: builder.Model, defaultStringLength: builder.DefaultStringLength, generatedTypes: generatedTypes));
+
+    /// <summary>同一颗登记段，注册表吃跨程序集聚合目录（目录本身递进去，不是它的清单快照——判据在
+    /// G1OnlyEntitySchemaRegistry._catalog 的注里）。</summary>
+    static IServiceCollection RegisterAotSafeCore(IServiceCollection services, QuickSqlOrmBuilder builder, GeneratedEntityCatalog catalog)
+        => RegisterCommon(services, builder, AotSafeProviderFactory(builder),
+            sp => new G1OnlyEntitySchemaRegistry(sp.GetRequiredService<IDbProvider>(), catalog,
+                model: builder.Model, defaultStringLength: builder.DefaultStringLength));
+
+    /// <summary>AOT-safe 两路共用的 provider 工厂：只认编译期登记表，不做任何按名字的装载。</summary>
+    static Func<IServiceProvider, IDbProvider> AotSafeProviderFactory(QuickSqlOrmBuilder builder)
+        => sp =>
+        {
+            if (!ProviderRegistry.TryCreate(builder.Kind, builder.DriverFactory!, out var provider))
+                throw new InvalidOperationException(
+                    $"DbKind.{builder.Kind} 未在 ProviderRegistry 中登记。可能原因：① 生成器 QuickSql.Generators 未作为 Analyzer 挂进编译；② 该 provider 程序集未被引用。");
+            return provider;
+        };
 
     /// <summary>两条注册路共用的登记段：校验、provider/注册表 Singleton、options 与 orm Scoped。
     /// 本身不带标注——反射税由调用方注入的两颗工厂各自携带（G2 路在 RegisterCore 的标注里，

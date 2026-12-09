@@ -315,9 +315,9 @@ static class EntityFactsWriter
          .AppendLine("}");
     }
 
-    /// <summary>整个程序集共用的取数口。展开成一串引用相等比较而不是字典：
+    /// <summary>整个程序集共用的取数口，外加跨程序集聚合目录的那一次自登记。展开成一串引用相等比较而不是字典：
     /// 「G1 路径 0 字典查找」要的正是这个形状，实体再多也该先量过再换。</summary>
-    public static string RenderLookup(IReadOnlyList<EntityModel> models)
+    public static string RenderLookup(IReadOnlyList<EntityModel> models, string assemblyName)
     {
         var b = new StringBuilder();
 
@@ -327,7 +327,8 @@ static class EntityFactsWriter
          .AppendLine("namespace QuickSql.Generated;")
          .AppendLine()
          .AppendLine("/// <summary>本程序集里被标注过的实体的 G1 取数口。把它交给 GeneratedEntitySchemaRegistry")
-         .AppendLine("/// 就接入 G1；返回 false 的实体（未标注、有基类、被 Fluent 配置过）走 G2 反射解析（§12.7）。</summary>")
+         .AppendLine("/// 就接入 G1；返回 false 的实体（未标注、有基类、被 Fluent 配置过）走 G2 反射解析（§12.7）。")
+         .AppendLine("/// 多程序集宿主可以把这一颗换成 GeneratedEntityCatalog：本文件末尾那段自登记就是给它铺的。</summary>")
          .AppendLine("public static class QuickSqlGeneratedMetadata")
          .AppendLine("{")
          .AppendLine("    public static bool TryGet(global::System.Type clrType, out " + Schema + "GeneratedEntityMetadata? metadata)")
@@ -353,17 +354,38 @@ static class EntityFactsWriter
          .AppendLine("    public static global::System.Collections.Generic.IReadOnlyList<global::System.Type> AllTypes { get; } =")
          .AppendLine("    [");
 
-        var entities = new List<string>(models.Count);
+        // AllTypes 与 Facts 由同一份按全名排定的模型清单喂出来：两颗各排一次的写法今天也碰巧同序，
+        // 但"同批同序"是聚合目录拿 ClrType 当排序键的前提，抄两遍就有漂成两套名单的一天。
+        var sorted = new List<EntityModel>(models);
+        sorted.Sort(static (x, y) => string.CompareOrdinal(x.Entity, y.Entity));
 
-        foreach (var model in models)
-            entities.Add(model.Entity);
-
-        entities.Sort(StringComparer.Ordinal);
-
-        foreach (var entity in entities)
-            b.AppendLine("        typeof(" + entity + "),");
+        foreach (var model in sorted)
+            b.AppendLine("        typeof(" + model.Entity + "),");
 
         b.AppendLine("    ];")
+         .AppendLine()
+         .AppendLine("    /// <summary>本程序集全部生成事实条目，与 TryGet 同一批、同一序。跨程序集聚合目录吃这一颗：")
+         .AppendLine("    /// 它按条目自带的 ClrType 合成清单，所以登记面只需要这一份数组（不会再和另一份名单漂）。</summary>")
+         .AppendLine("    public static global::QuickSql.Schema.GeneratedEntityMetadata[] Facts { get; } =")
+         .AppendLine("    [");
+
+        foreach (var model in sorted)
+            b.AppendLine("        global::" + (model.Namespace.Length > 0 ? model.Namespace + "." : "") + model.Name + "Metadata.Facts,");
+
+        b.AppendLine("    ];")
+         .AppendLine()
+         .AppendLine("    /// <summary>把本程序集的 G1 事实登记进跨程序集聚合目录（缺省那颗进程级 Shared）。")
+         .AppendLine("    /// 同一来源重登记是替换，所以模块库在自己的组装根里再调一次是安全的——它治的是")
+         .AppendLine("    /// 「这座程序集还没被 CLR 摸热、宿主的结构同步看不见它的表」那一格。")
+         .AppendLine("    /// catalog 那一格给 null 即吃 Shared；另建一颗 GeneratedEntityCatalog 就能把这座模块的")
+         .AppendLine("    /// 事实只铺进自己那颗（多库各一座模块的宿主用得上）。</summary>")
+         .AppendLine("    public static void Register(global::QuickSql.Schema.GeneratedEntityCatalog? catalog = null)")
+         .AppendLine("        => (catalog ?? global::QuickSql.Schema.GeneratedEntityCatalog.Shared).Register(" + Lit(assemblyName) + ", Facts);")
+         .AppendLine()
+         .AppendLine("    /// <summary>登场即登记：与 ProviderRegistrationGenerator 那段同一手法（模块初始化里")
+         .AppendLine("    /// 一行静态调用，零反射）。摸一次本汇编的任一静态成员就会跑它，跑一次。</summary>")
+         .AppendLine("    [global::System.Runtime.CompilerServices.ModuleInitializer]")
+         .AppendLine("    internal static void RegisterAtLoad() => Register(null);")
          .AppendLine("}");
 
         return b.ToString();

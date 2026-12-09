@@ -35,6 +35,11 @@ public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry, IEntityS
     /// 都会对在册的每一只调 Contract，那一只会当场抛。其余照单全收，不必运行期先触一遍。</summary>
     readonly IReadOnlyList<Type>? _generatedTypes;
 
+    /// <summary>跨程序集聚合目录（吃目录而非吃清单时才有）。存目录本身、每次读它的清单：模块库的自登记
+    /// 由首次触碰那座程序集触发，可能晚于本构造器；存快照就把晚到的那座锁在册外，只能靠调用方
+    /// 在同步前把它的实体逐颗触一遍——那正是反射档才该有的形状。</summary>
+    readonly GeneratedEntityCatalog? _catalog;
+
     public G1OnlyEntitySchemaRegistry(
         IDbProvider provider,
         GeneratedEntityLookup lookup,
@@ -71,6 +76,31 @@ public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry, IEntityS
         _generatedTypes = generatedTypes;
     }
 
+    /// <summary>吃跨程序集聚合目录的构造（<c>GeneratedEntityCatalog.Shared</c>）：取数口是目录那条链，
+    /// 在册清单是目录那份合并清单，两颗都活读——晚于本构造器登记的模块库照样进得来（判据见 _catalog 注释）。
+    /// 只加这一颗重载，既有签名一字不动：追加可选形参会换掉方法签名，已编译的消费方升级后是
+    /// <c>MissingMethodException</c>。Fluent 那一格照旧被剔出册——目录管的是"谁报过哪颗类型"，
+    /// 覆写优先层归本档自己判。</summary>
+    public G1OnlyEntitySchemaRegistry(
+        IDbProvider provider,
+        GeneratedEntityCatalog catalog,
+        EntitySchemaOptions? options = null,
+        ModelConfiguration? model = null,
+        bool integralPrimaryKeyAutoIncrement = true,
+        int? defaultStringLength = null)
+        : this(provider, CatalogOf(catalog), generatedTypes: null, options, model, integralPrimaryKeyAutoIncrement, defaultStringLength)
+    {
+        _catalog = catalog;
+    }
+
+    /// <summary>目录那条链。先判 null 再取：基构造器里的实参在派生构造器体之前求值，少了这一颗量具，
+    /// null 目录红成 NullReferenceException 而不是指得出参数名的那一句。</summary>
+    static GeneratedEntityLookup CatalogOf(GeneratedEntityCatalog catalog)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        return catalog.Lookup;
+    }
+
     public EntitySchemaOptions Options { get; }
 
     public bool IntegralPrimaryKeyAutoIncrement => _integralPrimaryKeyAutoIncrement;
@@ -80,7 +110,7 @@ public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry, IEntityS
     {
         get
         {
-            if (_generatedTypes is not { Count: > 0 } generated)
+            if ((_catalog?.Types ?? _generatedTypes) is not { Count: > 0 } generated)
                 return _registered.Keys;
 
             var result = new List<Type>(generated.Count);

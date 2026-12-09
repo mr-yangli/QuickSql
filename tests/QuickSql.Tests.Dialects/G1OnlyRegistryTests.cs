@@ -1,3 +1,5 @@
+extern alias G1Mod;
+
 using System.ComponentModel;
 using QuickSql.Generated;
 using QuickSql.Materialization;
@@ -8,14 +10,16 @@ using QuickSql.Schema;
 using QuickSql.TestInfra;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
+using Billing = G1Mod::QuickSql.TestModules.Billing;
 
 namespace QuickSql.Tests.Dialects;
 
 /// <summary>G1-only 注册表（trim/AOT 档的静态保证口）与 AddQuickSqlOrmAotSafe 的判据。
 /// 与 GeneratedEntitySchemaRegistry 的差别只有一颗：未命中不退回 G2，当场抛 NotSupportedException。
-/// 所以这一册问四件事：① 命中路径与混合档逐字同形（同一颗 EntityContractFactory 收尾）；
+/// 所以这一册问五件事：① 命中路径与混合档逐字同形（同一颗 EntityContractFactory 收尾）；
 /// ② 未生成/被 Fluent 覆写的实体拒得响亮（消息指得出路）；③ 校验只有 ContractOnly/Off 两档；
-/// ④ DI 的 AOT-safe 口装出来的就是这一颗注册表，且共用登记段的闸门与装配一颗不少。
+/// ④ DI 的 AOT-safe 口装出来的就是这一颗注册表，且共用登记段的闸门与装配一颗不少；
+/// ⑤ 两颗注册表与 DI 口吃跨程序集聚合目录时，目录空 = 什么都不认、目录活读 = 晚登场的模块照样进册。
 /// 全程离线（SqlServer 桩工厂），一句 SQL 都不上线。</summary>
 public sealed class G1OnlyRegistryTests
 {
@@ -363,5 +367,122 @@ public sealed class G1OnlyRegistryTests
 
         Assert.Single(seen);
         Assert.Same(orm, seen[0]);
+    }
+
+    // ── ⑤ 跨程序集聚合目录 ───────────────────────────────────────────────
+
+    /// <summary>把两座生成物程序集各自摸热（读静态成员才触发模块初始化，<c>typeof(...)</c> 不触发——
+    /// 那一坑记在 <see cref="ProviderRegistrationTests"/>），它们的生成事实于是落进进程级 Shared。</summary>
+    static void TouchGeneratedAssemblies()
+    {
+        _ = SqlServer.NoDriverFactory.Instance;
+        _ = Billing.BillingModule.Entities;
+    }
+
+    [Fact]
+    public void An_empty_catalog_leaves_the_mixed_registry_on_the_reflected_path_verbatim()
+    {
+        // "一座生成物都没挂"那一格的判据不是"看起来还能跑"，而是与今天那颗反射注册表逐字段同一份契约：
+        // 空目录不改变任何一条 SQL、不新增任何一次拒绝。
+        var catalog = new GeneratedEntityCatalog();
+        var empty = new GeneratedEntitySchemaRegistry(Provider, catalog);
+        var reflected = new EntitySchemaRegistry(new ContractResolver(Provider));
+
+        Assert.Empty(empty.RegisteredTypes);
+
+        var expected = reflected.Contract<Order>();
+        var actual = empty.Contract<Order>();
+
+        Assert.Equal(expected.Table.Name, actual.Table.Name);
+        Assert.Equal(expected.Columns.Length, actual.Columns.Length);
+
+        for (var i = 0; i < expected.Columns.Length; i++)
+        {
+            Assert.Equal(expected.Columns[i].ColumnName, actual.Columns[i].ColumnName);
+            Assert.Equal(expected.Columns[i].MemberName, actual.Columns[i].MemberName);
+            Assert.Equal(expected.Columns[i].ClrType, actual.Columns[i].ClrType);
+        }
+
+        // 在册账也逐字一致：目录交不出清单时，仍是"解析过谁算谁"。
+        Assert.Contains(typeof(Order), empty.RegisteredTypes);
+        Assert.Contains(typeof(Order), reflected.RegisteredTypes);
+    }
+
+    [Fact]
+    public void An_empty_catalog_refuses_every_entity_in_the_g1_only_registry()
+    {
+        var registry = new G1OnlyEntitySchemaRegistry(Provider, new GeneratedEntityCatalog());
+
+        var error = Assert.Throws<NotSupportedException>(() => registry.Contract<Order>());
+
+        Assert.Contains("QuickSql003", error.Message);
+        Assert.Empty(registry.RegisteredTypes);
+    }
+
+    [Fact]
+    public void The_g1_only_registry_reads_the_catalog_live_so_a_late_module_still_lands()
+    {
+        // 存的是目录而不是它的清单快照：模块的自登记由"首次触碰那座程序集"触发，完全可能晚于注册表构造。
+        var catalog = new GeneratedEntityCatalog();
+        catalog.Register("QuickSql.Tests.Common", QuickSqlGeneratedMetadata.Facts);
+
+        var registry = new G1OnlyEntitySchemaRegistry(Provider, catalog);
+
+        Assert.Contains(typeof(Order), registry.RegisteredTypes);
+        Assert.DoesNotContain(typeof(Billing.InvoiceRow), registry.RegisteredTypes);
+
+        catalog.Register("QuickSql.Tests.G1Module", G1Mod::QuickSql.Generated.QuickSqlGeneratedMetadata.Facts);
+
+        Assert.Contains(typeof(Billing.InvoiceRow), registry.RegisteredTypes);
+        Assert.Equal("QuickSqlBillingInvoice", registry.Contract<Billing.InvoiceRow>().Table.Name);
+    }
+
+    [Fact]
+    public void The_catalog_entry_steps_aside_for_fluent_configured_entities()
+    {
+        TouchGeneratedAssemblies();
+
+        var model = new ModelConfiguration();
+        model.Entity<Order>().ToTable("QuickSqlOrderRenamed");
+
+        var registry = new G1OnlyEntitySchemaRegistry(Provider, GeneratedEntityCatalog.Shared, model: model);
+
+        // 目录只管"谁报过哪颗类型"，覆写优先层归本档判：Fluent 配置过的那颗照样剔出册（没有兜底可退）。
+        Assert.DoesNotContain(typeof(Order), registry.RegisteredTypes);
+        Assert.Contains(typeof(Customer), registry.RegisteredTypes);
+        Assert.Contains(typeof(Billing.InvoiceRow), registry.RegisteredTypes);
+    }
+
+    [Fact]
+    public void A_null_catalog_is_refused_by_name_by_both_g1_registries()
+    {
+        GeneratedEntityCatalog? catalog = null;
+
+        Assert.Throws<ArgumentNullException>(() => new G1OnlyEntitySchemaRegistry(Provider, catalog!));
+        Assert.Throws<ArgumentNullException>(() => new GeneratedEntitySchemaRegistry(Provider, catalog!));
+    }
+
+    [Fact]
+    public void The_aot_safe_entry_with_the_shared_catalog_answers_both_assemblies()
+    {
+        TouchGeneratedAssemblies();
+
+        var orm = Resolve(new ServiceCollection().AddQuickSqlOrmAotSafe(
+            DbKind.SqlServer, SqlServer.OfflineConnectionString, SqlServer.NoDriverFactory.Instance, GeneratedEntityCatalog.Shared));
+
+        Assert.IsType<G1OnlyEntitySchemaRegistry>(orm.Schemas);
+
+        Checks.Has("FROM [QuickSqlOrder] AS [t0]", orm.Select<Order>().ToSql());
+        Checks.Has("FROM [QuickSqlBillingInvoice] AS [t0]", orm.Select<Billing.InvoiceRow>().ToSql());
+    }
+
+    [Fact]
+    public void The_aot_safe_entry_with_an_empty_catalog_refuses_at_first_contract_ask()
+    {
+        var orm = Resolve(new ServiceCollection().AddQuickSqlOrmAotSafe(
+            DbKind.SqlServer, SqlServer.OfflineConnectionString, SqlServer.NoDriverFactory.Instance, new GeneratedEntityCatalog()));
+
+        // 空目录 = 什么都不认，不是"退化成反射"：这一档的静态保证不因换进料口而放宽。
+        Assert.Throws<NotSupportedException>(() => orm.Select<Order>());
     }
 }

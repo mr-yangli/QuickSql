@@ -36,6 +36,12 @@ public sealed class EntityContractGenerator : IIncrementalGenerator
         var aotStrict = context.AnalyzerConfigOptionsProvider
             .Select(static (provider, _) => Read(provider.GlobalOptions, AotStrictOption));
 
+        // 程序集名要进自登记那一句当来源键（聚合目录按它排链序、报冲突时点名是谁和谁抢）。走管道而不是
+        // 实例字段，与上面两颗开关同一条理由。空名兜底也不是装饰：来源键为空的那一颗，目录在登记当场就抛，
+        // 而抛在模块初始化里等于让宿主启动崩。
+        var assemblyName = context.CompilationProvider
+            .Select(static (compilation, _) => compilation.AssemblyName is { Length: > 0 } name ? name : "(unnamed)");
+
         var outcomes = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 DataSchemaTable,
@@ -45,11 +51,11 @@ public sealed class EntityContractGenerator : IIncrementalGenerator
             .Select(static (both, _) => EntityFactsBuilder.Build(both.Left, both.Right.Left, both.Right.Right))
             .Collect();
 
-        context.RegisterSourceOutput(outcomes, static (spc, batch) =>
+        context.RegisterSourceOutput(outcomes.Combine(assemblyName), static (spc, both) =>
         {
             var models = new List<EntityModel>();
 
-            foreach (var outcome in batch)
+            foreach (var outcome in both.Left)
             {
                 foreach (var diagnostic in outcome.Diagnostics)
                     spc.ReportDiagnostic(diagnostic);
@@ -62,7 +68,7 @@ public sealed class EntityContractGenerator : IIncrementalGenerator
             }
 
             if (models.Count > 0)
-                spc.AddSource("QuickSqlGeneratedMetadata.g.cs", EntityFactsWriter.RenderLookup(models));
+                spc.AddSource("QuickSqlGeneratedMetadata.g.cs", EntityFactsWriter.RenderLookup(models, both.Right));
         });
     }
 

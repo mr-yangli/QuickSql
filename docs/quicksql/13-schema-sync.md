@@ -106,6 +106,23 @@ services.AddQuickSqlOrmAotSafe(DbKind.Sqlite, cs, SqliteFactory.Instance,
 
 清单是**全量**的：给了它，同步就按本程序集里所有生成实体建表，包括你从没打算在这一座库上同步的那些（写了配置里没有的 `[DataSource]` 集群名的实体会让同步在开始时抛）。要只同步一部分，就别给清单（退回惰性账），或者递自己筛过的一份 `IReadOnlyList<Type>`。G1-only 注册表会自动剔掉被 Fluent 配置过的实体——那一档没有兜底，它们解析时会当场抛。
 
+**多程序集宿主（模块库各自带实体）**：不必逐座传 `TryGet` + `AllTypes`。生成器在每份产出里带一次自登记——`[ModuleInitializer]` 里一行静态调用，把本汇编的 `Facts` 落进进程级 `GeneratedEntityCatalog.Shared`，零反射、与 provider 侧那一行注册同一手法。注册口改吃这颗目录：
+
+```csharp
+var schemas = new GeneratedEntitySchemaRegistry(provider, GeneratedEntityCatalog.Shared);
+
+// DI 的 AOT-safe 口同一格：
+services.AddQuickSqlOrmAotSafe(DbKind.Sqlite, cs, SqliteFactory.Instance, GeneratedEntityCatalog.Shared);
+```
+
+"全量"的范围从本程序集变成**已登记的每一座程序集**，而注册表活读目录：晚于注册表登场的模块库，下一次同步照样看得见它的表（见证：`G1OnlyRegistryTests.The_g1_only_registry_reads_the_catalog_live_so_a_late_module_still_lands`、`SchemaSyncTests.Script_sync_through_a_catalog_covers_both_assemblies_in_one_order`）。一座库只想收编其中几座模块，就另 `new GeneratedEntityCatalog()` 一颗、把要的那几座登记进去，再把它交给注册口。清单的次序仍按类型全名，所以跨程序集合起来的建表脚本与程序集装载次序无关、逐字可复现（单座程序集时它与上面那份 `AllTypes` 逐字同序，见 `GeneratedEntityCatalogTests.A_single_source_merged_list_equals_the_emitted_all_types_list_verbatim`）。
+
+三格边界要说清：
+
+- **没登过场的程序集不在册上**。模块初始化由"首次触碰那座程序集的任一类型"触发，所以一座谁都没碰过的模块库不会自己报到。补法是模块的组装根调一次 `QuickSqlGeneratedMetadata.Register()`（幂等：同一来源重登记是替换，跑两次不撞），而不是扫程序集——一扫就把 G1 的静态保证丢了。
+- **同一颗 CLR 类型被两座程序集分别报出，登记当场抛**，不"按序取胜"：两份事实的表名与列清单可以不同，而取胜次序取决于程序集名的字典序——建出来的表会跟着改名重构一起变，症状推迟到第一次写入。同一来源重登记相反，是幂等替换。
+- **表名相同而类型不同不在这条判据里**（两座模块各有一张 `Order` 是这类）：目录只管类型，实测它把两句列清单互不相容的 `CREATE TABLE` 原样交给脚本（`SchemaSyncTests.The_catalog_does_not_arbitrate_two_types_on_one_table_name`），活库上第二句撞在"对象已存在"。这一格仍由命名规范守，目录不替你裁。
+
 ## 5. 多集群
 
 - 实体用 `[DataSource("report")]` 点名住哪座库，同步**按集群分组**：一次调用 = 每座在册集群各一趟，每张表落它自己声明的那座。

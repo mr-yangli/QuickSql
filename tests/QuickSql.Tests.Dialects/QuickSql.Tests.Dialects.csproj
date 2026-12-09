@@ -17,6 +17,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\QuickSql.Tests.Common\QuickSql.Tests.Common.csproj" />
+    <!-- 跨程序集 G1 的第二座生成物。Aliases 这一格不是装饰：两座程序集各自都有一份生成器产出的
+         QuickSql.Generated.QuickSqlGeneratedMetadata，本册里几十个文件都在按裸名用它，不设别名就直接
+         CS0433「该类型在两个程序集中都存在」整片红。设了别名之后本册只有 extern alias 那句够得着它，
+         裸名仍然唯一地指向 Common 那一颗。 -->
+    <ProjectReference Include="..\QuickSql.Tests.G1Module\QuickSql.Tests.G1Module.csproj" Aliases="G1Mod" />
   </ItemGroup>
 
   <!-- 编译期负样本的断言口（§14）：这里把生成器当**普通程序集**引用，而不是像 QuickSql.Tests.Common

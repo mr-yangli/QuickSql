@@ -74,6 +74,18 @@ var schemas = new GeneratedEntitySchemaRegistry(provider, QuickSql.Generated.Qui
 var orm = new QuickSqlOrm(options, schemas);
 ```
 
+**多程序集宿主**（模块库各自带实体）把逐座传料这一格也省掉：每份生成物在模块初始化时把自己的事实登记进进程级 `GeneratedEntityCatalog.Shared`（一行静态调用，零反射），注册口改吃这颗目录即可——
+
+```csharp
+var schemas = new GeneratedEntitySchemaRegistry(provider, GeneratedEntityCatalog.Shared);   // G1-only 档同形
+var orm = new QuickSqlOrm(options, schemas);
+
+// DI 的 AOT-safe 口同一格：
+services.AddQuickSqlOrmAotSafe(DbKind.Sqlite, cs, SqliteFactory.Instance, GeneratedEntityCatalog.Shared);
+```
+
+目录不扫程序集（一扫就把 G1 的静态保证丢了），所以一座从没被触碰过任何类型的模块库不会自己登场：那座模块的组装根调一次 `QuickSqlGeneratedMetadata.Register()` 就是补法（幂等）。空目录、重复登记与表名撞车各怎么处理，见 [13 篇 §4](13-schema-sync.md)。
+
 ### 形态三：依赖注入（ASP.NET Core）
 
 ```csharp

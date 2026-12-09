@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>QuickSql.TestModules</RootNamespace>
+    <Description>跨程序集 G1 的第二座生成物：一座带实体的"模块库"。离线册拿它证明两个程序集各自的
+      生成事实能合成一颗 lookup（见 QuickSql.Tests.Dialects 的 GeneratedEntityCatalogTests）。不是发布物。</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\QuickSql.Core\QuickSql.Core.csproj" />
+  </ItemGroup>
+
+  <!-- 与 QuickSql.Tests.Common 同一挂法：生成器只作 Analyzer 挂进编译，不作引用。
+       本汇编因此产出自己的一颗 QuickSqlGeneratedMetadata（TryGet / AllTypes / Facts / 自登记），
+       而那正是本工程的用处——它必须是"另一座程序集的生成物"，不能是 Common 里多几个实体。 -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\QuickSql.Generators\QuickSql.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

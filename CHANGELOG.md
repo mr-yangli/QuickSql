@@ -10,6 +10,22 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
 
 ## 未发布
 
+### 新增
+
+- **跨程序集的 G1 实体清单聚合（「G2 反射路径收口」第一步）**（2026-12-09）：新增 `QuickSql.Schema.GeneratedEntityCatalog`（住在 `QuickSql.Abstractions`，与 `GeneratedEntityMetadata` 同一层）——多程序集宿主（模块库各自带实体）把各程序集生成物产出的 G1 事实合成**一颗** `GeneratedEntityLookup` 加**一份**合并类型清单的地方。源生成器在每份 `QuickSqlGeneratedMetadata` 产出里加一次自登记（`Facts` 数组 + `Register(catalog)` + 一段 `[ModuleInitializer]`，与 provider 侧 `ProviderRegistrationGenerator` 同一手法，一行静态调用、零反射）；两个 G1 注册表与 `AddQuickSqlOrmAotSafe`（静态串、按请求串各一颗）**各新增一个吃目录的重载**。**非破坏性**：G2 一字未删、既有公开签名一字未动——反射核过 `QuickSql.Core` 产物：两个注册表各两颗既有构造器与 `AddQuickSqlOrmAotSafe` 四颗既有签名都在（新参数取的是"新增重载"而不是"追加可选形参"，后者会换掉签名、让已编译的消费方 `MissingMethodException`）。
+  - **重复登记的处置取「报错」，不取「按序取胜」**：同一颗 CLR 类型由两个来源分别报出时 `Register` 当场抛，消息点名是哪两个来源。理由是这一格没有正当的"序"可用——两份事实的表名与列清单可以不同，而取胜次序取决于程序集名的字典序，建出来的表就会跟着改名重构一起变，症状推迟到第一次写入或第一次同步；报错只在启动期付一次。相反，**同一来源重登记取幂等替换**：「模块初始化已跑过 + 宿主组装根再调一次」是合法组合，而"递一份筛过的清单覆盖上一份全量的"也落在这里。抛的那一刻账一点没动（先整段判冲突、后整段改归属），失败的登记留不下"占着格却不在册"的幽灵来源。
+  - **不引入反射式程序集扫描**，代价写在明处：**没登过场的程序集不在册上**（模块初始化由首次触碰那座程序集的任一类型触发），补法是模块自己的组装根调一次生成的 `QuickSqlGeneratedMetadata.Register()`（幂等）。在册清单按类型全名合并、且**活读**：晚于注册表构造登场的模块库，下一次同步照样看得见它的表。单来源目录交回的清单与生成器那份 `AllTypes` 逐字同序，所以一座生成物都没挂、或只挂一座时行为与今天逐字一致（混合档的契约与反射注册表逐字段相同、G1-only 档对每颗类型照 QuickSql003 拒绝）。
+  - **表名撞车不由目录裁（实测形状，不是推断）**：两座模块把不同实体映射到同一张表名时，`Script` 档原样写出两句列清单互不相容的 `CREATE TABLE`（`CreatedTables` 里那张表出现两次），活库上第二句撞"对象已存在"。目录只管"哪颗类型由谁报过"，这一格仍由命名规范守——跨程序集只是让它更容易发生，所以 13 篇 §4 把这句写在明处。
+  - **源码兼容的边角（逐格实测）**：新重载与既有 `lookup` 重载只差第 2 颗参数的类型，于是——
+    | 调用形状 | 结果 |
+    | --- | --- |
+    | `new R(provider, lookup)`、`new R(provider, lookup, model: model)`（具名既有档） | 通过 |
+    | `new R(provider, catalog)` | 通过 |
+    | `new R(provider, lookup, null)`（位置 null 当 options） | CS0121（上一批 `generatedTypes` 那格既有，本次未改） |
+    | `new R(provider, null)`、`AddQuickSqlOrmAotSafe(…, factory, null)`（位置 null 字面量） | **新增 CS0121**（lookup 与 catalog 两颗重载同形）——写成具名，或先赋给一颗有类型的变量 |
+  - 文档：01 篇形态二与 13 篇 §4 补「多程序集宿主怎么接 G1」（含上面三格的边界）。
+  - 见证：`QuickSql.slnx` Debug 构建 **0 错误**（benchmarks 那条 MSB3246 系既有，未动）；离线册 `QuickSql.Tests.Dialects` **1794 全绿**（基线 1772 + 新增 22 例：`GeneratedEntityCatalogTests` 12 例——两座真生成物合并、单来源等于 `AllTypes`、登记次序不影响清单、冲突整段回滚、同来源替换、空来源/空洞拒绝、登记抄快照、空目录、8 写线程 + 4 读线程并发一致性、生成物 `Facts` 与 `TryGet` 同批同颗；`G1OnlyRegistryTests` 7 例——空目录退回今天形状、目录活读、Fluent 让位、DI 吃目录跨两座库出语句；`SchemaSyncTests` 2 例——目录喂进同步覆盖两座库的全部表 + 同表名撞车的实测形状；`GeneratorDiagnosticTests` 1 例——产出文本里有自登记那一段）。新增第二座生成物工程 `tests/QuickSql.Tests.G1Module`（带 `[Table]` 实体、生成器挂作 Analyzer；在 Dialects 的引用上钉 `Aliases="G1Mod"`——两座程序集共用同一个生成类名，不设别名本册几十个文件里那句裸 `QuickSqlGeneratedMetadata` 会整片 CS0433）。**反虚证**：把生成物那句 `[ModuleInitializer]` 改成空体后重跑，红的恰是依赖进程级聚合的那 3 例（`Two_generated_assemblies_merge_into_one_lookup_and_one_list`、`The_aot_safe_entry_with_the_shared_catalog_answers_both_assemblies`、`The_catalog_entry_steps_aside_for_fluent_configured_entities`），其余用例不受影响——量到的是自登记本身，不是手工登记的副作用。集成册未跑（要活库）。
+
 ### 变更
 
 - **G1 程序集不再需要"同步前把每个实体触一遍"**（2026-12-09）：源生成器新增 `QuickSqlGeneratedMetadata.AllTypes`（编译期实体清单，按类型全名排定）；两个 G1 注册表与 `AddQuickSqlOrmAotSafe` 各**新增一个重载**（`generatedTypes` 一格），**既有签名一字未动**——新增可选形参会换掉方法签名，已编译的 11.0.0 消费方升级后会 `MissingMethodException`，那是破坏性变更，不该由一个"省几行启动代码"的功能背。给了清单，`SyncStructure` 就覆盖每一张生成表——原先那行 `_ = orm.Schemas.Contract(typeof(Customer));` 是反射档才需要的形状（反射看不见没被碰过的类型），生成器编译期就看得见。

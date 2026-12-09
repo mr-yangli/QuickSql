@@ -167,6 +167,19 @@ public sealed class GeneratorDiagnosticTests
         Assert.Contains("typeof(global::CompileTimeSamples.CleanOrder)", lookup, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void The_lookup_registers_itself_into_the_cross_assembly_catalog()
+    {
+        // 多程序集宿主的进料口靠这一段：每份生成物在自己的模块初始化里把事实登记进
+        // GeneratedEntityCatalog.Shared，来源键是编译期就定下的程序集名（不是运行期扫出来的），
+        // 而登记用的 Facts 与 TryGet 交回的是同一批条目。少了这一格，跨程序集只剩手工接线。
+        var lookup = CompileTimeProbe.Probe(CleanEntitySource).Text("QuickSqlGeneratedMetadata.g.cs");
+
+        Assert.Contains("global::QuickSql.Schema.GeneratedEntityMetadata[] Facts { get; } =", lookup, StringComparison.Ordinal);
+        Assert.Contains(".Register(\"QuickSqlCompileTimeSamples\", Facts);", lookup, StringComparison.Ordinal);
+        Assert.Contains("[global::System.Runtime.CompilerServices.ModuleInitializer]", lookup, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(ConflictingLengthsSource)]
     [InlineData(IndexOnUnmappedMemberSource)]
