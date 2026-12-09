@@ -29,8 +29,8 @@ try
     if (!ProviderRegistry.TryCreate(DbKind.Sqlite, SqliteFactory.Instance, out var provider))
         throw new InvalidOperationException("Sqlite provider 未在 ProviderRegistry 登记（生成器未挂或 provider 未引用）。");
 
-    // 元数据走跨程序集聚合目录：本汇编的生成物在模块初始化里把自己登进 Shared（AOT 产物里也照跑，
-    // 下面那一格 Check 量的就是这件事），所以既不必把每颗实体的取数口串给注册表，也不必在同步前逐个碰一遍。
+    // 元数据走跨程序集聚合目录：本汇编的生成物在模块初始化里把自己登进 Shared（下面那一格 Check 量的就是
+    // "那一句自登记在产物里跑没跑"），所以既不必把每颗实体的取数口串给注册表，也不必在同步前逐个碰一遍。
     var schemas = new G1OnlyEntitySchemaRegistry(provider, GeneratedEntityCatalog.Shared);
     Check(schemas.RegisteredTypes.Count == 2, $"生成物的自登记跑起来了（在册 {schemas.RegisteredTypes.Count} 颗）");
 

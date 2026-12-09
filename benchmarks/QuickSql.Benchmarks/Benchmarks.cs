@@ -85,6 +85,73 @@ public class MetadataLookupBench : BenchBase
     public Func<System.Data.Common.DbDataReader, ReadPlan, object> G2_ReadDelegate() => Reflected.ReadDelegate(typeof(BenchOrder));
 }
 
+/// <summary>基准名 <c>CatalogChain</c>（§12.8 第 5 行的跨程序集那一格）：同一批生成实体分别登进 1 / 2 / 4 段
+/// <see cref="GeneratedEntityCatalog"/>，量"一颗类型要吃几段链"。目录的读侧是逐段引用相等比较（0 字典、0 反射），
+/// 所以段数是这条链唯一多出来的成本——这一格在设计文档里欠着一句"先量过再换"，这里补上读数。
+/// 分段用本汇编那份 <c>Facts</c> 按序切块、各给一个来源名（<c>modNN</c> 定宽，来源名序即段序），
+/// 于是实体总数与被问的类型都不变，差的只有段数本身。
+/// <para><b>最后两臂必须同形状</b>：都经 <see cref="IEntitySchemaRegistry"/> 口调 <c>Contract</c>。
+/// 首版把目录那一臂写成具体类型，量出 9.1 ns 对 16.9 ns——差的不是进料口，是 JIT 把具体类型上的调用
+/// 去虚化了（Short 档、Release、本机读数）。改成同为接口口之后是 15.1 对 17.2 ns，误差带
+/// （1.3 对 4.0 ns）重叠，Short 档分不出方向 —— 量具自己先红过一次，红的是分派而不是被测的那一格。</para></summary>
+[MemoryDiagnoser]
+public class CatalogChainBench : BenchBase
+{
+    readonly GeneratedEntityCatalog[] _catalogs = new GeneratedEntityCatalog[3];
+
+    IEntitySchemaRegistry _viaCatalog = null!;
+
+    public override void Setup()
+    {
+        base.Setup();
+
+        var facts = QuickSql.Generated.QuickSqlGeneratedMetadata.Facts;
+
+        for (var slots = 1; slots <= 4; slots *= 2)
+        {
+            var catalog = new GeneratedEntityCatalog();
+            var size = (facts.Length + slots - 1) / slots;
+
+            for (var start = 0; start < facts.Length; start += size)
+            {
+                var slice = new GeneratedEntityMetadata[Math.Min(size, facts.Length - start)];
+                Array.Copy(facts, start, slice, 0, slice.Length);
+                catalog.Register($"mod{start / size:D2}", slice);
+            }
+
+            _catalogs[slots / 2] = catalog;
+        }
+
+        _viaCatalog = new GeneratedEntitySchemaRegistry(Harness.Provider(_ => null), _catalogs[0]);
+    }
+
+    [Benchmark(Baseline = true)]
+    public bool Generated_TryGet_chain() => QuickSql.Generated.QuickSqlGeneratedMetadata.TryGet(typeof(BenchOrder), out _);
+
+    [Benchmark]
+    public GeneratedEntityMetadata? Catalog_one_segment() => Ask(_catalogs[0]);
+
+    [Benchmark]
+    public GeneratedEntityMetadata? Catalog_two_segments() => Ask(_catalogs[1]);
+
+    [Benchmark]
+    public GeneratedEntityMetadata? Catalog_four_segments() => Ask(_catalogs[2]);
+
+    [Benchmark]
+    public EntityContract Registry_via_catalog() => _viaCatalog.Contract<BenchOrder>();
+
+    [Benchmark]
+    public EntityContract Registry_via_tryget() => Generated.Contract<BenchOrder>();
+
+    static GeneratedEntityMetadata? Ask(GeneratedEntityCatalog catalog)
+    {
+        if (!catalog.Lookup(typeof(BenchOrder), out var metadata))
+            throw new InvalidOperationException("目录链没答出 BenchOrder（分段把它切没了？）");
+
+        return metadata;
+    }
+}
+
 /// <summary>基准名 <c>SqlBuild100</c>（§12.8 第 4 行）。链在 setup 里就搭好，
 /// 量的只是"从模型到 SQL 文本"这一步 —— 把建链也计进来就会变成量闭包分配。</summary>
 [MemoryDiagnoser]
