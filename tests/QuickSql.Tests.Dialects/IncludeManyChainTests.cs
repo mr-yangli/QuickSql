@@ -532,4 +532,29 @@ public sealed class IncludeManyChainTests
     {
         public IReadOnlyList<ShopCert> Certs { get; } = [];
     }
+
+    /// <summary>集合位在场、却被 <c>[NotMapped]</c> 摘出契约的那一形：只当"契约上没有这根集合边"的靶子。
+    /// 本册没挂生成器，所以它走 G2 解析——两侧在这条判据上必须同形（都不产集合边）。</summary>
+    public class BagRow
+    {
+        public int Id { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public List<ShelfSlot>? Slots { get; set; }
+    }
+
+    [Fact]
+    public void A_missing_collection_edge_blames_the_contract_not_the_property_table()
+    {
+        // IncludeMany 的子型取自父契约的集合边（不再按名 GetProperty），所以"接不上"这一句只能说自己看见了什么。
+        // 被摘掉的那根边、拼错的名字、标量集合三种成因在契约里是同一个形状，就同一个说法——
+        // 旧那两句「实体 X 上没有名为 Y 的属性」与「不是集合类型」是在谎称看过 CLR 属性表，
+        // 与本册 A_null_slot_behind_a_non_public_setter_names_both_actors 那条 Checks.Absent("没有名为") 同方向。
+        var failure = Checks.Raised<QuickSqlException>(
+            () => orm().Select<BagRow>().IncludeMany(b => b.Slots!).ToSql());
+
+        Checks.Has("契约上找不到集合导航边 Slots", failure.Message);
+        Checks.Has("当前在册的集合导航：（无", failure.Message);
+        Checks.Absent("没有名为", failure.Message);
+    }
 }

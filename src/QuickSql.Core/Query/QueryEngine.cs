@@ -899,23 +899,36 @@ sealed partial class QueryEngine
             $"这一档不发 JOIN，嵌套路径（如 d => d.Warehouse.Name）与算式都排不出去。当前表达式形态是 {key.Body.NodeType}。");
     }
 
-    /// <summary>两层共用的一颗节点构造：从父契约上按属性名取集合元素类型，再发现外键。
-    /// 运行期元素型与编译期 TDetail 必须一致：节点上那份建档委托是按 TDetail 建的档，
-    /// 两者不是同一型时，建出来的是另一型的档，登记与缝合就落在两张不同的账上——这一格当场响，不留静默。</summary>
-    [RequiresUnreferencedCode("按运行期 Type 反射取导航属性（GetProperty）。")]
+    /// <summary>两层共用的一颗节点构造：子型取自父契约的<em>集合边</em>，不再按名字反射属性——
+    /// 集合边两侧同形（G1 由生成器填、G2 由 <c>ContractResolver</c> 填），本来就带着子实体型，
+    /// 而这条链上唯一还要 <c>GetProperty</c> 的就是这一格。边上没有这根成员 = 它没被当成集合导航映射
+    /// （拼错名、标量、<c>[NotMapped]</c>、子型不是实体），三种成因在契约里是同一个形状，
+    /// 所以消息一并给这一个说法，不再假称自己看过 CLR 属性表。
+    /// <para>运行期元素型与编译期 TDetail 必须一致：节点上那份建档委托是按 TDetail 建的档，
+    /// 两者不是同一型时，建出来的是另一型的档，登记与缝合就落在两张不同的账上——这一格当场响，不留静默。</para></summary>
     IncludeManyNode NewIncludeManyNode<TDetail>(
         EntityContract parentContract,
         string memberName,
         Func<ChangeTracker, ITypeTracker> childTrackerFactory
     )
     {
-        var navProperty = parentContract.ClrType.GetProperty(memberName)
-            ?? throw new QuickSqlException(
-                $"实体 {parentContract.ClrType.Name} 上没有名为 {memberName} 的属性。");
+        CollectionEdgeContract? edge = null;
 
-        var childType = GetCollectionElementType(navProperty.PropertyType)
-            ?? throw new QuickSqlException(
-                $"属性 {parentContract.ClrType.Name}.{memberName} 不是集合类型（IEnumerable<T>）。IncludeMany 只用于集合导航。");
+        foreach (var collection in parentContract.Collections)
+            if (string.Equals(collection.MemberName, memberName, StringComparison.Ordinal))
+            {
+                edge = collection;
+                break;
+            }
+
+        if (edge is null)
+            throw new QuickSqlException(
+                $"实体 {parentContract.ClrType.Name} 的契约上找不到集合导航边 {memberName}，IncludeMany 接不上。" +
+                "集合边只收被映射成集合导航的成员（子端是实体、属性写成 IEnumerable<TChild> 形态的公共成员）：" +
+                "成员名拼错、那是标量、被 [NotMapped] 排除、或子型不在册上，都会落在这句里。" +
+                $"当前在册的集合导航：{ListedCollections(parentContract)}");
+
+        var childType = edge.ChildType;
 
         if (childType != typeof(TDetail))
             throw new QuickSqlException(
@@ -998,20 +1011,12 @@ sealed partial class QueryEngine
         return compositeNames;
     }
 
-    [RequiresUnreferencedCode("按运行期 Type 判集合接口（GetInterfaces 的 DAM 流）。")]
-    static Type? GetCollectionElementType(Type type)
-    {
-        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>))
-            return type.GetGenericArguments()[0];
-
-        foreach (var iface in type.GetInterfaces())
-        {
-            if (iface.IsGenericType && iface.GetGenericTypeDefinition() == typeof(IEnumerable<>))
-                return iface.GetGenericArguments()[0];
-        }
-
-        return null;
-    }
+    /// <summary>只在抛那句的当场跑：把父契约在册的集合导航成员名列出来，让"接不上"这一形
+    /// 不必再去数属性表——契约里有什么就说什么，两侧同形。</summary>
+    static string ListedCollections(EntityContract contract)
+        => contract.Collections.Count == 0
+            ? "（无——父实体没有建成集合边）"
+            : string.Join("、", contract.Collections.Select(static c => c.MemberName));
 
     /// <summary>可执行模型：先贴全局过滤器，再补分页的序（全仓库只有这一处读 PagingOrdering）。
     /// 过滤器落在这里是因为这是读侧唯一的一个咽喉：ToList/Count/Any/ToPaged/Stream/Explain/ToSql

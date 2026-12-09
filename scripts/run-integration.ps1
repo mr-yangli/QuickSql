@@ -1,4 +1,4 @@
-# Runs the integration suite and writes the target-instance stamp into the SAME log, before the
+﻿# Runs the integration suite and writes the target-instance stamp into the SAME log, before the
 # runner speaks. Section 13.1 item 4 defines the connection-source order; this script only reads it.
 #
 # Why a script and not a habit: "run the probe first, name the log after the instance" was written

@@ -1,4 +1,4 @@
-# Runs the section 12.8 gate and writes its exit code into the SAME log, as the last line, from the
+﻿# Runs the section 12.8 gate and writes its exit code into the SAME log, as the last line, from the
 # same stream the child output was copied into. Nothing outside this process can guarantee that line.
 #
 # Why a script and not a habit (second time this repo writes that sentence): the "land the code in

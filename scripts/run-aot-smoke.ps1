@@ -1,4 +1,4 @@
-# Native AOT 真发布冒烟闸：publish 出原生二进制再跑，退出码与输出同进一份日志。
+﻿# Native AOT 真发布冒烟闸：publish 出原生二进制再跑，退出码与输出同进一份日志。
 # 与 run-gate.ps1 同一纪律：代码落在日志里，不靠人记得 echo。
 #
 # 前置：Windows 需要 VS 的 C++ 构建工具（Microsoft.VisualStudio.Workload.VCTools，含 MSVC 链接器与 Windows SDK）；

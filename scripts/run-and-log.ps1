@@ -1,4 +1,4 @@
-# Runs ANY console command and writes its exit code into the log as the last line, from the one
+﻿# Runs ANY console command and writes its exit code into the log as the last line, from the one
 # process that owns the log stream. This is posture 3 of the three named in spec v0.33:
 #   1. `exe > log` then `echo EXIT` to the console  -> the code is not in the artifact at all
 #   2. `exe > log` then `echo >> log`               -> re-countable, but code and child are two
