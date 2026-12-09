@@ -454,6 +454,20 @@ public sealed class G1OnlyRegistryTests
     }
 
     [Fact]
+    public void Switching_the_ledger_dedup_to_a_set_kept_each_registry_s_own_duplicate_semantics()
+    {
+        // 去重从 List.Contains 换成 HashSet 时特意保住的语义：两颗注册表对"清单自身带重复"的处理本来就不同，
+        // 换查重方式不许把它们改成一样。混合档照原样收，G1-only 档照旧去重。
+        var mixed = new GeneratedEntitySchemaRegistry(Provider, QuickSqlGeneratedMetadata.TryGet,
+            generatedTypes: [typeof(Order), typeof(Order)]);
+        var only = new G1OnlyEntitySchemaRegistry(Provider, QuickSqlGeneratedMetadata.TryGet,
+            generatedTypes: [typeof(Order), typeof(Order)]);
+
+        Assert.Equal(2, mixed.RegisteredTypes.Count(static t => t == typeof(Order)));
+        Assert.Equal(1, only.RegisteredTypes.Count(static t => t == typeof(Order)));
+    }
+
+    [Fact]
     public void A_null_catalog_is_refused_by_name_by_both_g1_registries()
     {
         GeneratedEntityCatalog? catalog = null;

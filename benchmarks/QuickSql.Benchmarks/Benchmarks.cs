@@ -87,35 +87,49 @@ public class MetadataLookupBench : BenchBase
 
 /// <summary>基准名 <c>CatalogChain</c>（§12.8 第 5 行的跨程序集那一格）：同一批生成实体分别登进 1 / 2 / 4 段
 /// <see cref="GeneratedEntityCatalog"/>，量"一颗类型要吃几段链"。目录的读侧是逐段引用相等比较（0 字典、0 反射），
-/// 所以段数是这条链唯一多出来的成本——这一格在设计文档里欠着一句"先量过再换"，这里补上读数。
-/// 分段用本汇编那份 <c>Facts</c> 按序切块、各给一个来源名（<c>modNN</c> 定宽，来源名序即段序），
-/// 于是实体总数与被问的类型都不变，差的只有段数本身。
-/// <para><b>最后两臂必须同形状</b>：都经 <see cref="IEntitySchemaRegistry"/> 口调 <c>Contract</c>。
-/// 首版把目录那一臂写成具体类型，量出 9.1 ns 对 16.9 ns——差的不是进料口，是 JIT 把具体类型上的调用
-/// 去虚化了（Short 档、Release、本机读数）。改成同为接口口之后是 15.1 对 17.2 ns，误差带
-/// （1.3 对 4.0 ns）重叠，Short 档分不出方向 —— 量具自己先红过一次，红的是分派而不是被测的那一格。</para></summary>
+/// 段数是这条链唯一多出来的成本。分段用本汇编那份 <c>Facts</c> 按序切块、各给一个来源名（<c>modNN</c> 定宽，
+/// 来源名序即段序），于是实体总数与被问的类型都不变，差的只有段数本身。
+/// <para><b>两臂隔离</b>（首版把归因写成推断，被自己的审查挑出来，这里改成可量的对照）：
+/// ① <c>Facts_array_direct</c> 不走委托也不走段，直接在同一批条目数组上比引用相等；
+/// ② <c>Registry_via_tryget_concrete</c> 与 <c>Registry_via_tryget</c> 是<b>同一颗注册表实例</b>，
+/// 只差调用点写的是具体类型还是 <see cref="IEntitySchemaRegistry"/>。</para>
+/// <para><b>MediumRun 读数</b>（IterationCount=15 / LaunchCount=2 / WarmupCount=10，.NET 11.0.0 X64 RyuJIT，
+/// 本机，日志 <c>obj/logs/catalog-chain-medium.log</c>；八臂全 0 分配）：裸 TryGet 1.007±0.009 ∶
+/// 条目数组直走 2.482±0.145 ∶ 目录一段 4.960±0.026 ∶ 两段 5.698±0.042 ∶ 四段 6.012±0.056 ns。
+/// 于是三笔账分得开：数组走法比生成链贵约 1.5 ns，"经字段取委托 + 走段循环"再贵约 2.5 ns，
+/// 而段数从一到四只再加约 1.05 ns。注册口那两臂（同为接口口）15.763±0.505 对 16.197±0.411 ns、
+/// 中位数 16.305 对 16.033——均值与中位数方向相反，<b>量不出回归</b>；同实例的具体类型口是
+/// 10.415±1.163（中位数 8.948，两次 launch 有漂移），比接口口低约 5.8 ns 且 CI 不重叠，
+/// 所以首版"目录反而快一半"那笔假读数红在分派形状上，不是进料口。
+/// <b>Short 档判不出这些</b>：同一批臂在 Short 下给出两段 6.67±16.7 比四段 6.16±5.38 还慢的交错读数，
+/// 归因要 Medium 才作数。</para></summary>
 [MemoryDiagnoser]
 public class CatalogChainBench : BenchBase
 {
     readonly GeneratedEntityCatalog[] _catalogs = new GeneratedEntityCatalog[3];
 
+    GeneratedEntityMetadata[] _facts = null!;
+
     IEntitySchemaRegistry _viaCatalog = null!;
+
+    GeneratedEntitySchemaRegistry _viaTryGetConcrete = null!;
 
     public override void Setup()
     {
         base.Setup();
 
-        var facts = QuickSql.Generated.QuickSqlGeneratedMetadata.Facts;
+        var batch = QuickSql.Generated.QuickSqlGeneratedMetadata.Facts;
+        _facts = [.. batch];
 
         for (var slots = 1; slots <= 4; slots *= 2)
         {
             var catalog = new GeneratedEntityCatalog();
-            var size = (facts.Length + slots - 1) / slots;
+            var size = (_facts.Length + slots - 1) / slots;
 
-            for (var start = 0; start < facts.Length; start += size)
+            for (var start = 0; start < _facts.Length; start += size)
             {
-                var slice = new GeneratedEntityMetadata[Math.Min(size, facts.Length - start)];
-                Array.Copy(facts, start, slice, 0, slice.Length);
+                var slice = new GeneratedEntityMetadata[Math.Min(size, _facts.Length - start)];
+                Array.Copy(_facts, start, slice, 0, slice.Length);
                 catalog.Register($"mod{start / size:D2}", slice);
             }
 
@@ -123,10 +137,21 @@ public class CatalogChainBench : BenchBase
         }
 
         _viaCatalog = new GeneratedEntitySchemaRegistry(Harness.Provider(_ => null), _catalogs[0]);
+        _viaTryGetConcrete = (GeneratedEntitySchemaRegistry) Generated;
     }
 
     [Benchmark(Baseline = true)]
     public bool Generated_TryGet_chain() => QuickSql.Generated.QuickSqlGeneratedMetadata.TryGet(typeof(BenchOrder), out _);
+
+    [Benchmark]
+    public GeneratedEntityMetadata? Facts_array_direct()
+    {
+        foreach (var fact in _facts)
+            if (fact.ClrType == typeof(BenchOrder))
+                return fact;
+
+        throw new InvalidOperationException("条目数组里没有 BenchOrder");
+    }
 
     [Benchmark]
     public GeneratedEntityMetadata? Catalog_one_segment() => Ask(_catalogs[0]);
@@ -142,6 +167,9 @@ public class CatalogChainBench : BenchBase
 
     [Benchmark]
     public EntityContract Registry_via_tryget() => Generated.Contract<BenchOrder>();
+
+    [Benchmark]
+    public EntityContract Registry_via_tryget_concrete() => _viaTryGetConcrete.Contract<BenchOrder>();
 
     static GeneratedEntityMetadata? Ask(GeneratedEntityCatalog catalog)
     {

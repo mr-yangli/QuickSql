@@ -96,7 +96,7 @@ public sealed class GeneratedEntityCatalogTests
         catalog.Register("QuickSql.Tests.Common", QuickSqlGeneratedMetadata.Facts);
 
         Assert.Equal(QuickSqlGeneratedMetadata.AllTypes, catalog.Types);
-        Assert.Equal(QuickSqlGeneratedMetadata.Facts.Length, catalog.Types.Count);
+        Assert.Equal(QuickSqlGeneratedMetadata.Facts.Count, catalog.Types.Count);
     }
 
     [Fact]
@@ -297,7 +297,7 @@ public sealed class GeneratedEntityCatalogTests
         AssertSameBatch(G1Mod::QuickSql.Generated.QuickSqlGeneratedMetadata.Facts, G1Mod::QuickSql.Generated.QuickSqlGeneratedMetadata.TryGet);
     }
 
-    static void AssertSameBatch(GeneratedEntityMetadata[] facts, GeneratedEntityLookup lookup)
+    static void AssertSameBatch(IReadOnlyList<GeneratedEntityMetadata> facts, GeneratedEntityLookup lookup)
     {
         Assert.NotEmpty(facts);
 

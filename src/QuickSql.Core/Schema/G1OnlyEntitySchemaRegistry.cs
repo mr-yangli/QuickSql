@@ -114,13 +114,14 @@ public sealed class G1OnlyEntitySchemaRegistry : IEntitySchemaRegistry, IEntityS
                 return _registered.Keys;
 
             var result = new List<Type>(generated.Count);
+            var seen = new HashSet<Type>();
 
             foreach (var type in generated)
-                if (CanResolve(type) && !result.Contains(type))
+                if (CanResolve(type) && seen.Add(type))
                     result.Add(type);
 
             foreach (var type in _registered.Keys)
-                if (!result.Contains(type))
+                if (seen.Add(type))
                     result.Add(type);
 
             return result;

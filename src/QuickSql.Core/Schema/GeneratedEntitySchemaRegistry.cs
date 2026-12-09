@@ -52,15 +52,19 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IEnti
 
             var result = new List<Type>(generated.Count);
 
+            // 查重走集合而不是 List.Contains：跨程序集目录把在册量从"一座程序集"放大到"全宿主"，
+            // 而这一颗每次 ContractByTableName 与每趟同步都要读。清单自身的重复语义不动（照原样进 result）。
+            var seen = new HashSet<Type>(generated);
+
             foreach (var type in generated)
                 result.Add(type);
 
             foreach (var type in _g1Types.Keys)
-                if (!result.Contains(type))
+                if (seen.Add(type))
                     result.Add(type);
 
             foreach (var type in _fallback.RegisteredTypes)
-                if (!result.Contains(type))
+                if (seen.Add(type))
                     result.Add(type);
 
             return result;

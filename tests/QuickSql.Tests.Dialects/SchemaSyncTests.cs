@@ -157,7 +157,7 @@ public sealed class SchemaSyncTests
         Assert.Equal(2, result.Ddl.Split("CREATE TABLE").Length - 1);
     }
 
-    static GeneratedEntityMetadata Remap(GeneratedEntityMetadata[] facts, Type clrType, string tableName)
+    static GeneratedEntityMetadata Remap(IReadOnlyList<GeneratedEntityMetadata> facts, Type clrType, string tableName)
         => facts.Single(f => f.ClrType == clrType) with { Table = new TableInfo(null, tableName) };
 
     static QuickSqlOrm BuildOrm(SchemaSyncPolicy policy, bool force = false)    {

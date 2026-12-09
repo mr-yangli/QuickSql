@@ -35,8 +35,8 @@ public sealed class GeneratedEntityCatalog
     /// <summary>进程级默认目录：生成物的模块初始化登记进这一颗，宿主不另建时就把这一颗交给注册口。</summary>
     public static GeneratedEntityCatalog Shared { get; } = new();
 
-    /// <summary>一座程序集的登记段。事实数组在登记那一刻抄成快照：调用方之后改自己那份 List，
-    /// 不该把已经在册的条目一起改掉——在册的事实与建出来的表得是同一份。</summary>
+    /// <summary>一座程序集的登记段。登记那一刻抄的是<em>条目数组</em>（不是条目内部的列清单）：
+    /// 调用方之后往自己那份 List 里增删、换条目，都不该动到已经在册的账——在册的事实与建出来的表得是同一份。</summary>
     sealed class Segment(string source, GeneratedEntityMetadata[] facts)
     {
         public readonly string Source = source;

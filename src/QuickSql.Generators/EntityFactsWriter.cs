@@ -365,8 +365,10 @@ static class EntityFactsWriter
         b.AppendLine("    ];")
          .AppendLine()
          .AppendLine("    /// <summary>本程序集全部生成事实条目，与 TryGet 同一批、同一序。跨程序集聚合目录吃这一颗：")
-         .AppendLine("    /// 它按条目自带的 ClrType 合成清单，所以登记面只需要这一份数组（不会再和另一份名单漂）。</summary>")
-         .AppendLine("    public static global::QuickSql.Schema.GeneratedEntityMetadata[] Facts { get; } =")
+         .AppendLine("    /// 它按条目自带的 ClrType 合成清单，所以登记面只需要这一份数组（不会再和另一份名单漂）。")
+         .AppendLine("    /// 只读形状与 AllTypes 同一纪律：这是全程序集共用的事实册，交成可写数组等于让任何消费方")
+         .AppendLine("    /// 都能把在册条目换掉，而目录登记时抄的是条目数组、不是条目内部。</summary>")
+         .AppendLine("    public static global::System.Collections.Generic.IReadOnlyList<global::QuickSql.Schema.GeneratedEntityMetadata> Facts { get; } =")
          .AppendLine("    [");
 
         foreach (var model in sorted)

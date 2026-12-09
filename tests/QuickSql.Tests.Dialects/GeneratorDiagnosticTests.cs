@@ -175,7 +175,7 @@ public sealed class GeneratorDiagnosticTests
         // 而登记用的 Facts 与 TryGet 交回的是同一批条目。少了这一格，跨程序集只剩手工接线。
         var lookup = CompileTimeProbe.Probe(CleanEntitySource).Text("QuickSqlGeneratedMetadata.g.cs");
 
-        Assert.Contains("global::QuickSql.Schema.GeneratedEntityMetadata[] Facts { get; } =", lookup, StringComparison.Ordinal);
+        Assert.Contains("global::System.Collections.Generic.IReadOnlyList<global::QuickSql.Schema.GeneratedEntityMetadata> Facts { get; } =", lookup, StringComparison.Ordinal);
         Assert.Contains(".Register(\"QuickSqlCompileTimeSamples\", Facts);", lookup, StringComparison.Ordinal);
         Assert.Contains("[global::System.Runtime.CompilerServices.ModuleInitializer]", lookup, StringComparison.Ordinal);
     }
