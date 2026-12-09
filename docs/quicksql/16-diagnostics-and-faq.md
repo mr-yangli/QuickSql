@@ -96,7 +96,7 @@ Npgsql 6+ 按 `Kind` 分型：`Kind=Utc` 的值进不了裸 `timestamp` 列。�
 `Take(n)` 是"最多读 n 行"，读取器预容量有 8192 行天花板；分页偏移按 `long` 防溢出，真超 `int` 会当场抛并点名那一页。超大结果集用 `ToAsyncEnumerable(batchSize)` 流式读。
 
 ### Q：AOT/裁剪发布要注意什么？
-手写注册那条路（自己 new provider + `GeneratedEntitySchemaRegistry`）构造期零反射；`Create`、`Select<T>` 默认口、`orm.Ado` 字符串口带 `RequiresUnreferencedCode/DynamicCode` 标注，AOT 发布时按编译器提示逐格承认或换链式强类型 DTO。
+手写注册那条路（自己 new provider + `GeneratedEntitySchemaRegistry`）构造期零反射；`Create`、`Select<T>` 默认口、`orm.Ado` 字符串口带 `RequiresUnreferencedCode/DynamicCode` 标注，AOT 发布时按编译器提示逐格承认或换链式强类型 DTO。多程序集宿主（模块库各自带实体）把进料口换成一颗 `GeneratedEntityCatalog`（`Shared` 或自建），无须逐座串 `TryGet`/`AllTypes`——目录不扫程序集，所以一座从没被触碰过的模块库不会自己进册：让它的组装根调一次生成的 `QuickSqlGeneratedMetadata.Register()`。见 [13 篇 §4](13-schema-sync.md)。
 
 ### Q：想看"这批插入切了几块、为什么"？
 `orm.InsertRange(rows).Explain()` → `InsertPlan.Reason` 自陈预算与块数；`ToLogSql()` 打 `-- 块 n：第 a~b 行`（见 [03 篇](03-insert.md#3-分块是看得见的事实)）。

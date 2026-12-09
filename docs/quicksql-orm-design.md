@@ -1848,6 +1848,8 @@ NULL 列要按「全行取列并集」预算（一行 NULL 不代表参数可以
 
 > **明确不用 IL `Emit`/`DynamicMethod` 作为默认物化手段**。实测相对编译表达式树的收益只有个位数百分比，代价是直接与 NativeAOT/trim 冲突。IL 路径只作为「纯 JIT 环境」下的 opt-in 开关存在，且默认关。这个取舍要早定：一旦有 provider 依赖 `Emit`，AOT 承诺就废了。
 
+**2026-12-09 补两格：编译期实体清单与跨程序集聚合。** 本节上面那句「每查询一次的是 `QuickSqlGeneratedMetadata.TryGet`」从今天起有两种进料口：单程序集宿主照旧递那颗 `TryGet`（配 `AllTypes`，提交 5b73e1a），多程序集宿主递一颗 `GeneratedEntityCatalog`（055f5cf）。清单那一格补的是本节一直缺的半边——上面通篇讲的都是**命中之后**，而"这座库里有哪些生成实体"反射看不见（正是 §10.2 那条"反射只允许出现在启动期读一次"的边界外一侧）：现在由生成器在编译期交出，注册表拿到它就不必在同步前把每颗实体先触一遍。聚合那一格管跨程序集：每份生成物在 `[ModuleInitializer]` 里把自己那份 `Facts` 报进 `GeneratedEntityCatalog.Shared`（与 §4 一行注册同一手法），读侧把它们串成一条 `GeneratedEntityLookup` 链——**逐段引用相等比较，仍然 0 字典、0 反射**；代价是模块数上量之后一颗类型最坏要吃满 N 段链，**这一格今天没量过**（单段时与旧路径同形，多段要先数再改，按本节上面那条"先量过再换"的纪律排队）。判据两条：同一颗 CLR 类型被两座来源分别报出时**当场抛而不是按序取胜**（取胜序会是程序集名字典序），而**没登过场的程序集不在册上**（补法是模块组装根调一次生成的 `Register()`，不是扫程序集）。边界与用例见 13 篇 §4 与 CHANGELOG「未发布」；AOT 那一腿的接线已改吃目录，JIT 读数 13 格全过，原生产物腿因本机缺 VC 工具链未跑（`obj/logs/aot-smoke-catalog.log` 认得出来）。
+
 **跟踪快照**是 ORM 的装箱重灾区（EF Core 在这里吃过多年教训）。`EntityEntry` 的快照**不用** `Dictionary<string, object>`，而由生成器按实体产出定长 `record struct Snapshot`，未变更检测走 `struct.Equals` + 位掩码；`DetectChanges` 的 hash 短路建立在 struct 比较上。这一条的收益比绝大多数"物化微优化"大得多，且**越晚改越贵**（它决定 `EntityEntry` 的对象布局），所以放 P0 而不是 P2。
 
 **B. SQL 文本生成零中间字符串**

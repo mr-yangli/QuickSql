@@ -1,6 +1,8 @@
 // Native AOT 真发布冒烟闸（§12.7 的实弹验证）：分析器闸量「静态干不干净」，这颗量「AOT 产物里跑不跑得动」。
-// 路径口径：G1-only 注册表（零反射元数据）+ 显式 SqliteFactory（不走 DriverRegistry 反射装载），
-// 在 scratch SQLite 文件上跑 CRUD / Where（闭包解释档）/ 引用 Include（G1 生成写口）/ IncludeMany（G1 生成集合委托）/ 非生成实体拒绝。
+// 路径口径：G1-only 注册表（零反射元数据，进料口是跨程序集聚合目录 GeneratedEntityCatalog.Shared）+ 显式 SqliteFactory
+// （不走 DriverRegistry 反射装载），在 scratch SQLite 文件上跑 CRUD / Where（闭包解释档）/ 引用 Include（G1 生成写口）/
+// IncludeMany（G1 生成集合委托）/ 非生成实体拒绝。目录这一格同时是那道自登记的 AOT 见证：模块初始化里那一句
+// GeneratedEntityCatalog.Register 在裁剪产物里跑不跑、在册清单填不填得满，本闸第一次就有了读数。
 // IncludeMany 的集合缝合走 G1 生成的集合委托（造表/追加/写回都是强类型 lambda，零 MakeGeneric/零表达式树/零
 // Expression.New(List<T> ctor)），在本闸里是断言：List<T> 公共写口这一档 AOT 全裁剪下也跑得动（字面 new 裁剪看得见）。
 // protected set / 只读 / 数组等其余形状仍退回 MemberAccessors（反射边界），不在本闸靶子形状里，生成器保守不镜像。
@@ -8,7 +10,6 @@ using System.ComponentModel.DataAnnotations.Schema;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using QuickSql;
-using QuickSql.Generated;
 using QuickSql.Providers;
 using QuickSql.Query;
 using QuickSql.Schema;
@@ -28,17 +29,19 @@ try
     if (!ProviderRegistry.TryCreate(DbKind.Sqlite, SqliteFactory.Instance, out var provider))
         throw new InvalidOperationException("Sqlite provider 未在 ProviderRegistry 登记（生成器未挂或 provider 未引用）。");
 
+    // 元数据走跨程序集聚合目录：本汇编的生成物在模块初始化里把自己登进 Shared（AOT 产物里也照跑，
+    // 下面那一格 Check 量的就是这件事），所以既不必把每颗实体的取数口串给注册表，也不必在同步前逐个碰一遍。
+    var schemas = new G1OnlyEntitySchemaRegistry(provider, GeneratedEntityCatalog.Shared);
+    Check(schemas.RegisteredTypes.Count == 2, $"生成物的自登记跑起来了（在册 {schemas.RegisteredTypes.Count} 颗）");
+
     var orm = new QuickSqlOrm(new QuickSqlOrmOptions
     {
         Provider = provider,
         ConnectionString = $"Data Source={dbPath}",
         SchemaSync = SchemaSyncPolicy.Execute,
         ForceSchemaSync = true,
-    }, new G1OnlyEntitySchemaRegistry(provider, QuickSqlGeneratedMetadata.TryGet));
+    }, schemas);
 
-    // 注册表惰性：先碰一下每个实体，SyncStructure 才枚举得到（与 samples 同一纪律）。
-    _ = orm.Select<SmokeCustomer>();
-    _ = orm.Select<SmokeOrder>();
     await orm.SyncStructureAsync();
 
     // ── 插入（自增键回填）──────────────────────────────────────────────

@@ -117,11 +117,12 @@ services.AddQuickSqlOrmAotSafe(DbKind.Sqlite, cs, SqliteFactory.Instance, Genera
 
 "全量"的范围从本程序集变成**已登记的每一座程序集**，而注册表活读目录：晚于注册表登场的模块库，下一次同步照样看得见它的表（见证：`G1OnlyRegistryTests.The_g1_only_registry_reads_the_catalog_live_so_a_late_module_still_lands`、`SchemaSyncTests.Script_sync_through_a_catalog_covers_both_assemblies_in_one_order`）。一座库只想收编其中几座模块，就另 `new GeneratedEntityCatalog()` 一颗、把要的那几座登记进去，再把它交给注册口。清单的次序仍按类型全名，所以跨程序集合起来的建表脚本与程序集装载次序无关、逐字可复现（单座程序集时它与上面那份 `AllTypes` 逐字同序，见 `GeneratedEntityCatalogTests.A_single_source_merged_list_equals_the_emitted_all_types_list_verbatim`）。
 
-三格边界要说清：
+四格边界要说清：
 
 - **没登过场的程序集不在册上**。模块初始化由"首次触碰那座程序集的任一类型"触发，所以一座谁都没碰过的模块库不会自己报到。补法是模块的组装根调一次 `QuickSqlGeneratedMetadata.Register()`（幂等：同一来源重登记是替换，跑两次不撞），而不是扫程序集——一扫就把 G1 的静态保证丢了。
 - **同一颗 CLR 类型被两座程序集分别报出，登记当场抛**，不"按序取胜"：两份事实的表名与列清单可以不同，而取胜次序取决于程序集名的字典序——建出来的表会跟着改名重构一起变，症状推迟到第一次写入。同一来源重登记相反，是幂等替换。
 - **表名相同而类型不同不在这条判据里**（两座模块各有一张 `Order` 是这类）：目录只管类型，实测它把两句列清单互不相容的 `CREATE TABLE` 原样交给脚本（`SchemaSyncTests.The_catalog_does_not_arbitrate_two_types_on_one_table_name`），活库上第二句撞在"对象已存在"。这一格仍由命名规范守，目录不替你裁。
+- **同一座模块程序集被装进两个 `AssemblyLoadContext` 时，后登的那一座会替换前一座**——生成物的来源键是程序集名，而两次装载报的是不同的 `Type` 颗。实测读数：两次装载后目录里仍只有一个来源，链只对后一座答得出（机制由 `GeneratedEntityCatalogTests.Re_registering_a_source_with_a_disjoint_batch_evicts_the_first_one` 钉住）。插件热装载或多副本宿主要让每座装载报自己的来源名（`catalog.Register($"{程序集}#{装载标记}", 事实)`）或各建一颗目录；旧副本已卸载之后的重登记则正是替换这一格的用途。
 
 ## 5. 多集群
 

@@ -211,6 +211,23 @@ public sealed class GeneratedEntityCatalogTests
         Assert.False(catalog.Lookup(typeof(OrderItem), out _));
     }
 
+    [Fact]
+    public void Re_registering_a_source_with_a_disjoint_batch_evicts_the_first_one()
+    {
+        // 这一格是「同一座模块程序集被装进两个 AssemblyLoadContext」的机制面：生成物的来源键是程序集名，
+        // 两座装载报的是不同的 Type 颗而名字相同，于是后一座把前一座整段摘掉，前一座的实体此后再答不出。
+        // 装载器现场读数（2026-12-09 scratch）：两次装载后 Shared 仍只有一个来源、链只对第二座答 true；
+        // 给两次装载各自的来源名（或各自的目录）则四颗并存、两颗都答得出。
+        var catalog = new GeneratedEntityCatalog();
+
+        catalog.Register("module", [Stub(typeof(Order))]);
+        catalog.Register("module", [Stub(typeof(Customer))]);
+
+        Assert.Equal(new[] { typeof(Customer) }, catalog.Types);
+        Assert.False(catalog.Lookup(typeof(Order), out _));
+        Assert.True(catalog.Lookup(typeof(Customer), out _));
+    }
+
     // ── 空目录 ──────────────────────────────────────────────────────────
 
     [Fact]
