@@ -3,7 +3,6 @@ using QuickSql.Behaviors;
 using QuickSql.Core.Schema;
 using QuickSql.Execution;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Query;
 using QuickSql.Query.Filters;
@@ -38,13 +37,10 @@ public sealed class QuickSqlOrmOptions
 
     public QuickSqlAop Aop { get; init; } = new();
 
-    /// <summary>Fluent 配置（优先级最高的配置面）。null 表示只用 DataAnnotations。</summary>
-    public ModelConfiguration? Model { get; init; }
-
     /// <summary>字符串列没声明宽度时的缺省宽度。null（缺省）= 维持旧行为，交给 provider 的大文本型
     /// （SQL Server 落 NVARCHAR(MAX)）。正数 = 未声明的 string 列按这个宽度落 DDL，写侧长度尺子也按它量。
-    /// 三档不吃这一格：显式宽度（注解 / Fluent）赢过它；显式非正数（[QuickColumn(Length = -1)]、
-    /// Fluent HasMaxLength(-1)）表示"这一列明确不要上限"；点名了存储型的列（HasDbType / [Column(TypeName)])
+    /// 三档不吃这一格：显式宽度（注解）赢过它；显式非正数（[QuickColumn(Length = -1)]）
+    /// 表示"这一列明确不要上限"；点名了存储型的列（[Column(TypeName)])
     /// 也不吃——那一列的形状已经由声明者自己钉死。0 与负数是配置错误，构造 orm 时当场抛。</summary>
     public int? DefaultStringLength { get; init; }
 
@@ -93,17 +89,16 @@ public sealed class QuickSqlOrm
     ProjectionTranslator? _projections;
     Func<Type, int, TableRef>? _tableRefFactory;
 
-    /// <summary>G2 兜底口：元数据注册表由内核反射构建。
-    /// 裁剪/AOT 场景请走带注册表的构造，把 G1 生成的注册表传进来。</summary>
-    [RequiresUnreferencedCode("G2 兜底注册表按 Type 反射解析实体与注解。")]
-    [RequiresDynamicCode("G2 兜底注册表编译读写委托。")]
+    /// <summary>默认构造：元数据注册表从进程级的生成事实登记表取（各程序集的模块初始化器自登记），
+    /// 所以这里不必手递取数口。构造期零反射、零动态代码——元数据在编译期已经算好。</summary>
     public QuickSqlOrm(QuickSqlOrmOptions options)
-        : this(options, new EntitySchemaRegistry(new ContractResolver(options.Provider, options.Model,
-            options.IntegralPrimaryKeyAutoIncrement, defaultStringLength: options.DefaultStringLength)))
+        : this(options, new GeneratedEntitySchemaRegistry(options.Provider,
+            integralPrimaryKeyAutoIncrement: options.IntegralPrimaryKeyAutoIncrement,
+            defaultStringLength: options.DefaultStringLength))
     {
     }
 
-    /// <summary>干净口：注册表由外部提供（G1 生成、测试替身、或宿主自己的实现）。这条路径构造期零反射。</summary>
+    /// <summary>注册表由外部提供（宿主自己的 IEntitySchemaRegistry 实现、测试替身）。这条路径同样构造期零反射。</summary>
     public QuickSqlOrm(QuickSqlOrmOptions options, IEntitySchemaRegistry schemas)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -152,11 +147,8 @@ public sealed class QuickSqlOrm
         return null;
     }
 
-    /// <summary>一行注册的 DI 侧：已知工厂、只要一行组装根。工厂由调用方递进来，provider 由生成器在编译期
-    /// 登记进 ProviderRegistry 的表里查出来。走 G2 兜底注册表，所以带 RUC/RDC；
-    /// 要干净路径就 new QuickSqlOrm(options, schemas)。</summary>
-    [RequiresUnreferencedCode("Create 组装的是 G2 兜底构造器；AOT 场景请按 §1.7 用干净口。")]
-    [RequiresDynamicCode("Create 组装的是 G2 兜底构造器；AOT 场景请按 §1.7 用干净口。")]
+    /// <summary>一行注册：已知工厂、只要一行组装根。工厂由调用方递进来，provider 由生成器在编译期
+    /// 登记进 ProviderRegistry 的表里查出来，实体元数据来自生成事实登记表——整条路径零反射、零动态代码。</summary>
     public static QuickSqlOrm Create(DbKind kind, string connectionString, DbProviderFactory driverFactory)
     {
         if (!ProviderRegistry.TryCreate(kind, driverFactory, out var provider))
@@ -172,8 +164,7 @@ public sealed class QuickSqlOrm
     /// <summary>一行注册的驱动侧：只报 DbKind 与连接串，工厂由 DriverRegistry 按内建表现场解析。
     /// 与上一颗同样依赖生成器登记；这一颗会真去按程序集名装载驱动，现场没驱动时抛的是
     /// DriverNotAvailableException（消息带驱动名与 drivers/ 探测位）而不是"未登记"。</summary>
-    [RequiresUnreferencedCode("Create 组装的是 G2 兜底构造器，且工厂解析读 Instance 静态字段（§12.7 F）。")]
-    [RequiresDynamicCode("Create 组装的是 G2 兜底构造器。")]
+    [RequiresUnreferencedCode("工厂由 DriverRegistry 按内建表反射装载（读驱动包的 Instance 静态字段，§12.7 F）；要干净路径请用带 driverFactory 的那一颗重载。")]
     public static QuickSqlOrm Create(DbKind kind, string connectionString)
     {
         var driverKey = ProviderRegistry.DriverKeyOf(kind)
@@ -244,19 +235,17 @@ public sealed class QuickSqlOrm
     }
 
     /// <summary>读侧入口。返回的对象是不可变的值，可以复用、传出去、不需要 Clone。没有非泛型口：
-    /// 按运行期 Type 造查询只能靠 Activator.CreateInstance + MakeGenericMethod，那是点名要避开的形态；
-    /// 动态表名/影子表请走 ModelConfiguration 的表名映射。
-    /// 入口本身零反射零动态代码：契约经 IEntitySchemaRegistry 接口取（G1-only 实现静态干净），
+    /// 按运行期 Type 造查询只能靠 Activator.CreateInstance + MakeGenericMethod，那是点名要避开的形态。
+    /// 入口本身零反射零动态代码：契约经 IEntitySchemaRegistry 接口取（生成事实在编译期算好），
     /// 引擎构造只接线。反射档的税在算子口（Where/Select 投影/Include 的 lambda 归约与导航缝合）
-    /// 与物化分派口（DTO 投影）——经 IQuery 接口调用不携带警告是本库的接口口径（§12.7），
-    /// trim/AOT 宿主请用 AddQuickSqlOrmAotSafe / G1OnlyEntitySchemaRegistry 把元数据档钉死在 G1。</summary>
+    /// 与物化分派口（DTO 投影）——经 IQuery 接口调用不携带警告是本库的接口口径（§12.7）。</summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026",
-        Justification = "入口构造零反射：契约经注册表接口取（G1-only 实现静态干净），根模型与引擎构造只接线。链式实现类的类级税覆盖的是 lambda 算子与导航缝合，不是构造。")]
+        Justification = "入口构造零反射：契约经注册表接口取（生成事实在编译期算好），根模型与引擎构造只接线。链式实现类的类级税覆盖的是 lambda 算子与导航缝合，不是构造。")]
     [UnconditionalSuppressMessage("AOT", "IL3050",
         Justification = "同上：构造不产生动态代码。DTO 装配与集合导航缝合的动态代码税在物化分派口（Materializer）与 MemberAccessors。")]
     public IQuery<T> Select<T>() where T : class => new QuickSqlQuery<T>(RootEngine(typeof(T)));
 
-    /// <summary>根模型：一个表位 + 实体投影。取契约经注册表接口（G1-only 实现零反射），构造期零动态代码。
+    /// <summary>根模型：一个表位 + 实体投影。取契约经注册表接口，构造期零动态代码。
     /// tracker 是会话的跟踪器，null 就是这条链不跟踪——它不进模型，所以 orm.Select〈T〉() 与
     /// db.Set〈T〉().AsNoTracking() 的模型文本逐字节相等。gate 是会话的并发闸，null 就是根链，不进闸。</summary>
     /// <summary>写侧执行路文本缓存（v11.0.0 第二笔）：文本与值无关（纯占位符 + 表名/列名 + 回填尾巴），
@@ -323,8 +312,8 @@ public sealed class QuickSqlOrm
     /// 形参名、重命名重构、nameof 都不影响产出的 SQL。</summary>
     internal TableRef NewTableRef(Type clrType, int index, Schema.IEntitySchemaRegistry? schemas = null)
     {
-        // 会话级模型覆写（DbContext.OnModelCreating）那颗口。null = 照旧走组装根的注册表
-        // （orm 级 Model 在它身上）——没覆写的上下文一颗字节都不多付。
+        // 会话级注册表覆写口（外部传入的实现/替身）。null = 照旧走组装根的注册表
+        // ——没覆写的上下文一颗字节都不多付。
         var contract = (schemas ?? Schemas).Contract(clrType);
 
         return new TableRef(index, AliasAt(index), contract.Table, contract);
@@ -368,14 +357,14 @@ public sealed class QuickSqlOrm
     /// 自增键"没填"的行直接进新增桶），与库对账出新增/修改/删除三个桶；对账只发读（ToStorage），
     /// 执行与否、执行哪几桶由调用方挑（ExecuteCommandAsync 一口气做，顺序固定删 → 改 → 增）。
     /// 键点名、删除桶、分块对账的形状全在 IStorageable 抬头。</summary>
-    [RequiresUnreferencedCode("对账要按 Type 解析实体契约（G2）并编译键读口。")]
-    [RequiresDynamicCode("键读口编译成委托。")]
+    [RequiresUnreferencedCode("逐行档按契约编译列读口，过滤器叠加要求值闭包。")]
+    [RequiresDynamicCode("降级退路与逐行档的 Set 列 lambda 是编译表达式树。")]
     public IStorageable<T> Storageable<T>(IEnumerable<T> rows) where T : class => new StorageableChain<T>(this, rows);
 
     /// <summary>UPDATE 链（orm.Update〈Item〉().Set(...).ExecuteAffrowsAsync(ct)）。
     /// 入口本身零反射：契约经注册表接口取、引擎构造只接线。lambda 算子（Where/Set 表达式档）
     /// 的裁剪税在算子口（闭包求值按 MemberInfo 反射）；常量 Set 与按实体那一档全程走 schema 读写口，
-    /// G1-only 注册表下静态干净。Filters 上在册的过滤器会叠进这一句的 WHERE，口径与 Delete 相同。</summary>
+    /// 零反射零动态代码。Filters 上在册的过滤器会叠进这一句的 WHERE，口径与 Delete 相同。</summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026",
         Justification = "构造只接线：契约经注册表接口取，零反射。引擎类级 RUC 覆盖的是 Where/Set 表达式算子与过滤器叠加的闭包反射，不是构造。")]
     public IUpdate<T> Update<T>() where T : class => new UpdateEngine<T>(this);
@@ -399,10 +388,11 @@ public sealed class QuickSqlOrm
     /// 全局过滤器与软删那两道闸门在这条路上与链式同一条。交回的仍是 IUpdate，可以再叠 Where；
     /// Set 只补得动实体没带（即 null）的那些列——带值的那一列再点一次会被"设置了两次"守卫拦下。
     /// 取值段跑在这一颗入口的调用时刻，之后改实体不会再改出一份文本。
-    /// 全程走 schema 读写口与契约尺子（G1-only 注册表下静态干净）；全局过滤器若在册，
+    /// 全程走 schema 读写口与契约尺子（零反射零动态代码）；全局过滤器若在册，
     /// 叠加那一步的裁剪税在 FilterRegistry 的翻译口（注册口已带 RUC）。</summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026",
-        Justification = "FromEntity 的取值与主键定位走 schema 读写口（G1-only 注册表下零反射）；引擎类级 RUC 覆盖的是后续 Where/Set 算子与 Build 里的过滤器叠加。")]
+        Justification = "FromEntity 的取值与主键定位走 schema 读写口（零反射）；引擎类级 RUC 覆盖的是后续 Where/Set 算子与 Build 里的过滤器叠加。")]
+
     public IUpdate<T> Update<T>(T entity) where T : class
     {
         ArgumentNullException.ThrowIfNull(entity);
@@ -417,7 +407,8 @@ public sealed class QuickSqlOrm
     /// "IN 清单装不下元组"，那一句在单行上根本不成立。分表实体同样按自己的分片键换算那一片。
     /// 入口税口径与 Update(entity) 相同：主键取值走 schema 读口，零反射。</summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026",
-        Justification = "FromEntity 只借主键定位，走 schema 读口（G1-only 注册表下零反射）；引擎类级 RUC 覆盖的是后续 Where 算子与 Build 里的过滤器叠加。")]
+        Justification = "FromEntity 只借主键定位，走 schema 读口（零反射）；引擎类级 RUC 覆盖的是后续 Where 算子与 Build 里的过滤器叠加。")]
+
     public IDelete<T> Delete<T>(T entity) where T : class
     {
         ArgumentNullException.ThrowIfNull(entity);

@@ -1,7 +1,6 @@
 using System.Data.Common;
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Providers.MySqlBase;
 using QuickSql.Query;
@@ -53,18 +52,10 @@ public sealed class OceanBaseDialectTests
     static QuickSqlOrm ormFor(IDbProvider provider)
         => new(new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString });
 
-    /// <summary>带模式的模型：与 <c>MySqlDialectTests</c> 那一份同一手法（Fluent 覆写而不是新建实体），
-    /// 差别只是这里要各造一份 —— "限定符出来了而没被折叠"这一格量在两家产出<em>相等</em>上。</summary>
+    /// <summary>带模式的组装根：<see cref="AppOrder"/> 的 [Table] 上写了模式名，
+    /// 方言册那一格"带模式的表名怎么拼"只需要这一个事实。</summary>
     static QuickSqlOrm ormWithSchema(IDbProvider provider)
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().ToTable("QuickSqlOrder", "app");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(provider, model)));
-    }
+        => new(new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString });
 
     static Order row(int n) => new()
     {
@@ -174,7 +165,7 @@ public sealed class OceanBaseDialectTests
             "create table");
 
         AssertSameProvider(
-            p => Statement(w => p.CodeFirst.EmitCreateTable(w, ormWithSchema(p).Schemas.Contract<Order>()), p),
+            p => Statement(w => p.CodeFirst.EmitCreateTable(w, ormWithSchema(p).Schemas.Contract<AppOrder>()), p),
             "create table with schema");
 
         AssertSameProvider(
@@ -218,9 +209,9 @@ public sealed class OceanBaseDialectTests
         Checks.Absent("`APP`.", sql);
         Checks.Absent("PARTITION BY", sql);
         Checks.Has("CREATE TABLE `app`.`QuickSqlOrder` (",
-            Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema(Provider).Schemas.Contract<Order>())));
+            Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema(Provider).Schemas.Contract<AppOrder>())));
         Checks.Absent("`APP`",
-            Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema(Provider).Schemas.Contract<Order>())));
+            Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema(Provider).Schemas.Contract<AppOrder>())));
     }
 
     [Fact]

@@ -4,10 +4,12 @@ using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace QuickSql.Generators;
 
-/// <summary>解析链的编译期实现（G1 级）。触发条件是实体带系统的 [Table]
-/// （System.ComponentModel.DataAnnotations.Schema）——「标注过」正是 G1 与 G2 的分界线。
-/// 没标注、有基类、属性不可公开写的实体不产出代码，运行期由 GeneratedEntitySchemaRegistry
-/// 逐条退回 G2（并按 QuickSql003 说明为什么没走 G1）。</summary>
+/// <summary>解析链的编译期实现（§12.7 A）。触发条件是实体带系统的 [Table]
+/// （System.ComponentModel.DataAnnotations.Schema）——QuickSql 的元数据只有这一个来源，没有反射兜底：
+/// 带 [Table] 却不满足生成条件的实体在这里当场报 QuickSql003（Error），不存在「运行期退回」那条路；
+/// 没带 [Table] 的类型生成器看不见，它被当实体用时在第一次解析那一刻被注册表拒绝。
+/// 每一份产出过事实的程序集还各得一颗 [ModuleInitializer]，把取数口与实体清单登记进
+/// <c>QuickSql.Schema.GeneratedEntityRegistry</c>（与 ProviderRegistrationGenerator 同一手法）。</summary>
 [Generator(LanguageNames.CSharp)]
 public sealed class EntityContractGenerator : IIncrementalGenerator
 {
@@ -19,13 +21,6 @@ public sealed class EntityContractGenerator : IIncrementalGenerator
     /// 键名公开是给测试抄的：抄一份字符串进测试，改这一处就成静默假绿。</summary>
     public const string XmlDocCommentsOption = "build_property.QuickSqlXmlDocComments";
 
-    /// <summary>AOT 严格档，默认关：开了之后 QuickSql003（实体不走 G1）从 Info 升为 Warning——
-    /// trim/AOT 宿主把「没被生成」当成要在编译期看见的事，而不是运行期才发现的退回。
-    /// 消费方开法与 XmlDocComments 同一颗：属性 QuickSqlAotStrict=true 加 CompilerVisibleProperty Include。
-    /// 只升 Warning 不升 Error：G2 兜底仍是合法路径（JIT 宿主），要不要红由消费方的
-    /// TreatWarningsAsErrors 自己裁，生成器不替它做主。</summary>
-    public const string AotStrictOption = "build_property.QuickSqlAotStrict";
-
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         // 选项走管道而不是实例字段：生成器实例在 IDE 里跨编译复用，存字段会让上一次的读数
@@ -33,16 +28,13 @@ public sealed class EntityContractGenerator : IIncrementalGenerator
         var xmlDocComments = context.AnalyzerConfigOptionsProvider
             .Select(static (provider, _) => Read(provider.GlobalOptions, XmlDocCommentsOption));
 
-        var aotStrict = context.AnalyzerConfigOptionsProvider
-            .Select(static (provider, _) => Read(provider.GlobalOptions, AotStrictOption));
-
         var outcomes = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 DataSchemaTable,
                 static (node, _) => node is TypeDeclarationSyntax { AttributeLists.Count: > 0 },
                 static (capture, _) => capture)
-            .Combine(xmlDocComments.Combine(aotStrict))
-            .Select(static (both, _) => EntityFactsBuilder.Build(both.Left, both.Right.Left, both.Right.Right))
+            .Combine(xmlDocComments)
+            .Select(static (both, _) => EntityFactsBuilder.Build(both.Left, both.Right))
             .Collect();
 
         context.RegisterSourceOutput(outcomes, static (spc, batch) =>
@@ -72,8 +64,9 @@ public sealed class EntityContractGenerator : IIncrementalGenerator
         => options.TryGetValue(key, out var value) && value is { Length: > 0 } && bool.TryParse(value, out var enabled) && enabled;
 }
 
-/// <summary>诊断。messageFormat 一律是 {0}：话术由 EntityFactsBuilder 现拼，
-/// 因为要与反射侧 MetadataConflictException 的消息逐字对齐——两处各写一份模板就谈不上「一致」。</summary>
+/// <summary>诊断。messageFormat 一律是 {0}：话术由 EntityFactsBuilder 现拼。
+/// 与运行期收尾（EntityContractFactory）共用的那几句拒绝，两处文本对齐——
+/// 同一件事编译期拦一遍、漏网的在收尾再拦一遍，两句说的是同一个理由。</summary>
 static class QuickSqlDiagnostics
 {
     public static readonly DiagnosticDescriptor MetadataConflict = Define(
@@ -82,33 +75,29 @@ static class QuickSqlDiagnostics
     public static readonly DiagnosticDescriptor IndexMemberUnmapped = Define(
         "QuickSql002", "索引引用了未映射的属性", DiagnosticSeverity.Error);
 
-    /// <summary>与 QuickSql002 同一形状：现拼的消息与反射侧 EntityContractFactory.MapToColumns
+    /// <summary>带 [Table] 却不满足生成条件。没有反射兜底，所以这是错而不是提示：
+    /// 那颗实体在运行期第一次被解析时必然被拒绝，晚说不如编译期说。</summary>
+    public static readonly DiagnosticDescriptor NotGenerated = Define(
+        "QuickSql003", "实体不满足源生成的条件", DiagnosticSeverity.Error);
+
+    /// <summary>与 QuickSql002 同一形状：现拼的消息与运行期 EntityContractFactory.MapToColumns
     /// 那句逐字相同，只是主语从索引换成引用导航。</summary>
     public static readonly DiagnosticDescriptor ForeignKeyMemberUnmapped = Define(
         "QuickSql004", "引用导航的外键指向了未映射的属性", DiagnosticSeverity.Error);
 
-    /// <summary>与 QuickSql002 同一形状：现拼的消息与反射侧 EntityContractFactory 收尾那一格
-    /// 同源（同一张值域表），所以两条路径拒的是同一批形状。</summary>
+    /// <summary>与 QuickSql002 同一形状：现拼的消息与运行期 EntityContractFactory 收尾那一格
+    /// 同源（同一张值域表）。</summary>
     public static readonly DiagnosticDescriptor DefaultValueNotLiteral = Define(
         "QuickSql007", "默认值不是常量字面量档", DiagnosticSeverity.Error);
 
-    /// <summary>不是错：G2 接得住，只是这一条路径上没有「编译期零反射」的待遇。</summary>
-    public static readonly DiagnosticDescriptor NotGenerated = Define(
-        "QuickSql003", "实体不走 G1，退回反射解析", DiagnosticSeverity.Info);
+    /// <summary>抽象类不能实例化，而物化器写死 `new T()`。</summary>
+    public static readonly DiagnosticDescriptor AbstractMappedEntity = Define(
+        "QuickSql006", "映射实体不能是抽象类", DiagnosticSeverity.Error);
 
-    /// <summary>QuickSql003 的 AOT 严格档（QuickSqlAotStrict=true）：同一颗 ID 升 Warning，
-    /// 让 trim/AOT 宿主在编译期就看见「这颗实体没被生成」。</summary>
-    public static readonly DiagnosticDescriptor NotGeneratedStrict = Define(
-        "QuickSql003", "实体不走 G1，退回反射解析（AOT 严格档）", DiagnosticSeverity.Warning);
-
-    /// <summary>与 QuickSql002 同一形状：现拼的消息与反射侧 EntityContractFactory.MapSkipIndexes
+    /// <summary>与 QuickSql002 同一形状：现拼的消息与运行期 EntityContractFactory.MapSkipIndexes
     /// 那两句逐字相同（缺表达式、引用了不是列的成员各一句）。</summary>
     public static readonly DiagnosticDescriptor SkipIndexDeclarationInvalid = Define(
         "QuickSql005", "跳过索引声明不完整", DiagnosticSeverity.Error);
-
-    /// <summary>抽象类不能实例化，而 G1 的物化器写死 `new T()`；这是不可生成而非可退回的形状。</summary>
-    public static readonly DiagnosticDescriptor AbstractMappedEntity = Define(
-        "QuickSql006", "映射实体不能是抽象类", DiagnosticSeverity.Error);
 
     static DiagnosticDescriptor Define(string id, string title, DiagnosticSeverity severity)
         => new(id, title, "{0}", "QuickSql.Metadata", severity, isEnabledByDefault: true);

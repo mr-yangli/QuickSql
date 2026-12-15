@@ -32,8 +32,6 @@ public abstract class BenchBase
 
     protected IEntitySchemaRegistry Generated { get; private set; } = null!;
 
-    protected IEntitySchemaRegistry Reflected { get; private set; } = null!;
-
     protected QuickSqlOrm Orders { get; private set; } = null!;
 
     protected QuickSqlOrm Wide { get; private set; } = null!;
@@ -51,7 +49,6 @@ public abstract class BenchBase
         var provider = Harness.Provider(_ => null);
 
         Generated = Harness.Generated(provider);
-        Reflected = Harness.Reflected(provider);
 
         WideTable = Harness.Table(Generated, typeof(WideRow), Rows);
         OrderTable = Harness.Table(Generated, typeof(BenchOrder), Rows);
@@ -61,28 +58,20 @@ public abstract class BenchBase
     }
 }
 
-/// <summary>基准名 <c>MetadataLookup</c>（§12.8 第 5、7 行）。G1 与 G2 各测一次同样的三件事：
-/// 取契约、取 schema、取读取委托 —— 也就是"缓存命中之后每次查询要付的元数据税"。</summary>
+/// <summary>基准名 <c>MetadataLookup</c>（§12.8 第 5、7 行）。三件事各测一次：
+/// 取契约、取 schema、取读取委托 —— 也就是"缓存命中之后每次查询要付的元数据税"。
+/// 反射那一侧退场之前这里是 G1 ∶ G2 的对照；今天只剩一条路，数字仍然要盯，因为它就是每次查询的固定开销。</summary>
 [MemoryDiagnoser]
 public class MetadataLookupBench : BenchBase
 {
     [Benchmark(Baseline = true)]
-    public EntityContract G1_Contract() => Generated.Contract<BenchOrder>();
+    public EntityContract Contract() => Generated.Contract<BenchOrder>();
 
     [Benchmark]
-    public IEntityTypeSchema<BenchOrder> G1_Schema() => Generated.Schema<BenchOrder>();
+    public IEntityTypeSchema<BenchOrder> Schema() => Generated.Schema<BenchOrder>();
 
     [Benchmark]
-    public Func<System.Data.Common.DbDataReader, ReadPlan, object> G1_ReadDelegate() => Generated.ReadDelegate(typeof(BenchOrder));
-
-    [Benchmark]
-    public EntityContract G2_Contract() => Reflected.Contract<BenchOrder>();
-
-    [Benchmark]
-    public IEntityTypeSchema<BenchOrder> G2_Schema() => Reflected.Schema<BenchOrder>();
-
-    [Benchmark]
-    public Func<System.Data.Common.DbDataReader, ReadPlan, object> G2_ReadDelegate() => Reflected.ReadDelegate(typeof(BenchOrder));
+    public Func<System.Data.Common.DbDataReader, ReadPlan, object> ReadDelegate() => Generated.ReadDelegate(typeof(BenchOrder));
 }
 
 /// <summary>基准名 <c>SqlBuild100</c>（§12.8 第 4 行）。链在 setup 里就搭好，
@@ -340,7 +329,7 @@ public class MaterializeBench : BenchBase
     [Benchmark(Description = "SelectJoin3（三表 + 三列投影 1001 行）")]
     public Task<List<Line>> SelectJoin3() => Join();
 
-    [Benchmark(Baseline = true, Description = "MaterializeWide（30 列 1001 行，G1）")]
+    [Benchmark(Baseline = true, Description = "MaterializeWide（30 列 1001 行）")]
     public Task<List<WideRow>> MaterializeWide() => Wide.Select<WideRow>().ToListAsync();
 
     /// <summary><b>这一条是 <see cref="SelectJoin3"/> 的对照，为的是把"贵"归给谁问清楚</b>：它与
@@ -478,7 +467,7 @@ public class BulkInsertBench : BenchBase
     /// <summary>每次都是<b>新引擎</b>（<c>InsertRange</c> 在方法体里）：引擎会缓存计划，
     /// 把 <c>var insert = _write.InsertRange(_rows)</c> 提到 <see cref="Setup"/> 里量出来的就是"第二次读缓存"，
     /// 与 §12.8 那句"稳态 0 分配"比的不是同一件事。</summary>
-    [Benchmark(Description = "BulkInsert10k（1000 行 × 29 列写侧，L3 多值 + 16 块，G1）")]
+    [Benchmark(Description = "BulkInsert10k（1000 行 × 29 列写侧，L3 多值 + 16 块）")]
     public Task<int> BulkInsert10k() => _write.InsertRange(_rows).ExecuteAffrowsAsync();
 }
 

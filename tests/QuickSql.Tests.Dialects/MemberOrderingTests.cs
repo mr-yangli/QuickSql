@@ -1,5 +1,5 @@
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
+using System.ComponentModel.DataAnnotations.Schema;
 using QuickSql.Providers;
 using QuickSql.Schema;
 using QuickSql.TestInfra;
@@ -25,12 +25,6 @@ public sealed class MemberOrderingTests
 
     static QuickSqlOrm orm() => SqlServer.Orm();
 
-    /// <summary>带 Fluent 配置的那一台：列名那一档与"撞名"那一档都要靠改列名才造得出来，
-    /// 而改的是<em>这台 orm 的解析输入</em>，不是往共享实体上加注解（那份实体是全仓库共用的列序基准）。</summary>
-    static QuickSqlOrm ormWith(ModelConfiguration model)
-        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
-
     // ── 文本：认出来的那一颗列，以及"与 lambda 形态逐字相等" ──────────
 
     /// <summary>本笔的主判据：<b>成员名那条口发出来的 SQL 与 lambda 那条逐字节相等</b>。
@@ -46,17 +40,13 @@ public sealed class MemberOrderingTests
         Checks.Has("ORDER BY [t0].[CreatedAt] DESC, [t0].[Id] ASC", byName.ToSql());
     }
 
-    /// <summary>认列的三档之二、之三：<b>列名</b>（Fluent 改过名的那一颗）与<b>大小写不敏感的唯一命中</b>
-    /// （HTTP 查询串上过来的是 <c>createdAt</c> 那一形）。这两档分开看才有意义：前者说明"认的是契约里的列名，
-    /// 不是 CLR 属性名"，后者说明"给 camelCase 留了门，但只留一条缝"。</summary>
+    /// <summary>认列的三档之二、之三：<b>列名</b>（<see cref="RenamedOrder"/> 上改过名的那一颗）与
+    /// <b>大小写不敏感的唯一命中</b>（HTTP 查询串上过来的是 <c>createdAt</c> 那一形）。这两档分开看才有意义：
+    /// 前者说明"认的是契约里的列名，不是 CLR 属性名"，后者说明"给 camelCase 留了门，但只留一条缝"。</summary>
     [Fact]
     public void The_column_name_tier_and_the_case_insensitive_tier_each_answer()
     {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().Property(o => o.Amount).HasColumnName("amount_due");
-
-        var renamed = ormWith(model).Select<Order>().OrderBy("amount_due");
+        var renamed = orm().Select<RenamedOrder>().OrderBy("amount_due");
 
         Checks.Has("ORDER BY [t0].[amount_due] ASC", renamed.ToSql());
 
@@ -97,8 +87,8 @@ public sealed class MemberOrderingTests
     }
 
     /// <summary>撞名那一档：大小写不敏感命中两颗列时<em>不替调用方挑一颗</em>，消息把候选列点名列出。
-    /// 造形用的是同一个改名列的两种写法（<c>amount</c> 与 <c>Amount</c>）—— 真实项目里"蛇形与驼峰混着改列名"
-    /// 就会撞出这一格，而它必须响。
+    /// 造形用的是 <see cref="ClashingOrder"/> 上同一个改名列的两种写法（<c>amount</c> 与 <c>Amount</c>）——
+    /// 真实项目里"蛇形与驼峰混着改列名"就会撞出这一格，而它必须响。
     ///
     /// <para><b>同一份夹具还钉住逐字节的那两档各自的位置</b>：<c>"amount"</c> 只有列名那一档认（属性名是 Amount），
     /// <c>"Amount"</c> 只有属性名那一档认——而两份在第三档都是<em>两颗命中</em>。所以前两档不是第三档的加速器，
@@ -106,12 +96,7 @@ public sealed class MemberOrderingTests
     [Fact]
     public void An_ambiguous_name_refuses_instead_of_choosing()
     {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().Property(o => o.Amount).HasColumnName("amount");
-        model.Entity<Order>().Property(o => o.PaidAt).HasColumnName("Amount");
-
-        var query = ormWith(model).Select<Order>();
+        var query = orm().Select<ClashingOrder>();
 
         // 逐字节的两档各判一次，而且判的是同一颗列：<c>"amount"</c> 走列名那一档，<c>"Amount"</c> 走属性名那一档
         // （属性名 Amount 的列已经被改成 amount）。两档都不是第三档的加速器 —— 第三档在这一份夹具上是两颗命中，
@@ -188,18 +173,14 @@ public sealed class MemberOrderingTests
     }
 
     /// <summary>认不出方向词的<em>整段</em>按列名去认，两处读数各钉一次。① 单独一颗 <c>"desc"</c> 指的
-    /// 就是那一颗名叫 desc 的列（夹具用 Fluent 改列名造出来），本笔不把它读成方向 —— 否则"哪颗列叫
+    /// 就是那一颗名叫 desc 的列（夹具是 <see cref="ReservedWordOrder"/>），本笔不把它读成方向 —— 否则"哪颗列叫
     /// desc"这种实体一出现，按名字排就少认一颗列。② <c>"Id down"</c> 里 <c>down</c> 不是方向词，
     /// 于是整段当名字、认不出、响，而消息教一句只认哪两颗词。
     /// 这一颗钉的是"串里没有猜"：把 <c>down</c> 读成降序就是替调用方改了他的键。</summary>
     [Fact]
     public void A_word_that_is_not_a_direction_stays_part_of_the_name()
     {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().Property(o => o.Amount).HasColumnName("desc");
-
-        Checks.Has("ORDER BY [t0].[desc] ASC", ormWith(model).Select<Order>().OrderBy("desc").ToSql());
+        Checks.Has("ORDER BY [t0].[desc] ASC", orm().Select<ReservedWordOrder>().OrderBy("desc").ToSql());
 
         var failure = Checks.Raised<QuickSqlException>(() => orm().Select<Order>().OrderBy("Id down").ToSql());
 
@@ -235,4 +216,40 @@ public sealed class MemberOrderingTests
 
         Checks.Has("排序成员名是空的", failure.Message);
     }
+}
+
+/// <summary>改过列名的靶：按成员名排序要认的是契约里的列名而不是 CLR 属性名。全仓库共用的 <see cref="Order"/>
+/// 是列序基准，它的注解不为一册改，所以下面三张表各造一种撞形。</summary>
+[Table("QuickSqlRenamedOrder")]
+public class RenamedOrder
+{
+    public int Id { get; set; }
+
+    [Column("amount_due")]
+    public decimal Amount { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>同一个改名列的两种写法（<c>amount</c> 与 <c>Amount</c>）：大小写不敏感的那一档在它上面是两颗命中。</summary>
+[Table("QuickSqlClashingOrder")]
+public class ClashingOrder
+{
+    public int Id { get; set; }
+
+    [Column("amount")]
+    public decimal Amount { get; set; }
+
+    [Column("Amount")]
+    public DateTime? PaidAt { get; set; }
+}
+
+/// <summary>一颗名叫 <c>desc</c> 的列：方向词与列名撞车的夹具。</summary>
+[Table("QuickSqlReservedWordOrder")]
+public class ReservedWordOrder
+{
+    public int Id { get; set; }
+
+    [Column("desc")]
+    public decimal Amount { get; set; }
 }

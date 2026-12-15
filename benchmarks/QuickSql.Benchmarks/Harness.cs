@@ -17,8 +17,9 @@ static class Harness
 
     public static IDbProvider Provider(Func<string, DataTable?> result) => new SqlServerProvider(new OfflineFactory(result));
 
-    /// <summary><c>schemas = null</c> 走 G2（反射兜底，构造器自带 <c>[RequiresUnreferencedCode]</c>）；
-    /// 传 <see cref="Generated"/> 那份走 G1。两侧都要量，因为 §12.8 的门禁钉的是 G1 路径。</summary>
+    /// <summary><c>schemas = null</c> 走默认那颗生成登记表 —— 实体事实由源生成器产出、经模块初始化器自登记，
+    /// 构造器一颗取数口都不用递；显式递一颗进来只在要量另一颗注册表时用。
+    /// 反射解析那一侧退场之前这里两条路都要量，§12.8 的门禁钉的是生成的这一条。</summary>
     public static QuickSqlOrm Orm(Func<string, DataTable?> result, IEntitySchemaRegistry? schemas = null)
     {
         var options = new QuickSqlOrmOptions
@@ -48,10 +49,7 @@ static class Harness
     public static void UnbindCounters() => OfflineFactory.Counters = null;
 
     public static IEntitySchemaRegistry Generated(IDbProvider provider)
-        => new GeneratedEntitySchemaRegistry(provider, QuickSqlGeneratedMetadata.TryGet);
-
-    public static IEntitySchemaRegistry Reflected(IDbProvider provider)
-        => new EntitySchemaRegistry(new ContractResolver(provider));
+        => new GeneratedEntitySchemaRegistry(provider);
 
     /// <summary>结果集<b>由契约生成</b>，不手写列清单：列名、列序、列型都取自
     /// <see cref="EntityContract.Columns"/>，所以契约一旦变了，假结果集跟着变，

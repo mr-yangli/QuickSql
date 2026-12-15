@@ -320,7 +320,10 @@ static class Gates
         /// <c>FrozenDictionary</c> 快照、写才进锁并整张重建后一次性换指针），所以这一枚的箭头从此只朝一个方向走：
         /// <b>只要它不是 0，就说明有人在 type→实体 这几格上把容器换回了带锁的那一种</b>。
         /// 扫描位随之从两个文件搬到三个（多了 <c>TypeTable.cs</c>，理由写在 <c>Gates.CacheContainer</c> 上面那段），
-        /// 而这一枚的量纲没变：它数的还是"产品里还剩几处按 Type 分桶锁的读路径"。</para></summary>
+        /// 而这一枚的量纲没变：它数的还是"产品里还剩几处按 Type 分桶锁的读路径"。</para>
+        /// <para><b>G2 退场那一笔（未发布）</b>：<c>EntitySchemaRegistry.cs</c> 整个删掉了，扫描位换成进程级的
+        /// <c>GeneratedEntityRegistry.cs</c>（各程序集的模块初始化器往里登记），基线仍是 0 —— 删掉的那五颗
+        /// 自 v0.38 第五笔乙起就已经是 TypeTable，这一笔只是让它们连文件一起消失。</para></summary>
         public const int ConcurrentReads = 0;
 
         /// <summary>第 5 行 ②：G1 命中后每次取读取委托的分配（B）。这一格本来就在预算上（0 B），
@@ -969,7 +972,7 @@ static class Gates
             + "int 门 24 B／臂直读 24 B，decimal 32 B／32 B，整行一趟两式都 408 B）。"
             + "于是这一格的 736 B/行从今天起是<b>量具的钱而不是产品的钱</b>：它既证不了丙的省，也不因丙而变，"
             + "它能证的仍然是「每行只有结果对象本体那一档形状没变」，以及第 2 行那笔代价的方向。"
-            + "省箱的那一半由 <c>ZeroBoxingTests.Both_paths_save_the_boxing_on_the_columns_that_have_arms</c> 在 <c>RawReader</c>（会实现强类型路径的替身驱动）上判，"
+            + "省箱的那一半由 <c>ZeroBoxingTests.Arms_save_the_boxing_on_the_columns_that_have_them</c> 在 <c>RawReader</c>（会实现强类型路径的替身驱动）上判，"
             + "真驱动上的读数在 §12.7 C 末尾那张表（89.0 ns / 0 B 对 95.2 ns / 24 B）。",
             Pins: [new Pin("每行字节", Baselines.PerRowBytes, Math.Round(perRow))]);
     }
@@ -1027,8 +1030,10 @@ static class Gates
         // （TypeTable.cs），所以扫描位跟着搬。这一句写在判据旁边而不是只写在下面的说明串里，
         // 是为了下一版读到「扫描的文件多了一个」时能立刻看出：改的是量具的落点，不是把门放宽——
         // concurrent == 0 那一半照样数产品，regFrozen > 0 那一半照样要求真有一张冻结表在场。
+        // G2 退场那一笔（未发布）：EntitySchemaRegistry.cs 整个删掉了，扫描位换成进程级的
+        // GeneratedEntityRegistry.cs —— 各程序集的模块初始化器往里登记，它也是"读多写极少"的那一型。
         var registries = Repo.Sources("QuickSql.Core")
-            .Where(f => Path.GetFileName(f) is "EntitySchemaRegistry.cs" or "GeneratedEntitySchemaRegistry.cs" or "TypeTable.cs")
+            .Where(f => Path.GetFileName(f) is "GeneratedEntitySchemaRegistry.cs" or "GeneratedEntityRegistry.cs" or "TypeTable.cs")
             .ToArray();
 
         var concurrent = registries.Sum(f => Repo.Count(f, "ConcurrentDictionary<"));
@@ -1056,7 +1061,10 @@ static class Gates
             + "把它留在预算里而颜色是绿，等于让一行绿光替一条没做到的承诺作证，所以本笔把那半句搬出预算、写进说明与 §14 的重开条件。"
             + "另两处不在本格的扫描位上，也不是漏了：<c>Materializer.DtoReaders</c> 仍用 ConcurrentDictionary，"
             + "因为它的键是「查询形状」，随进程一生不断长新形态，那不是写极少的那一型；"
-            + "<c>ContractResolver._cache</c> 是 <c>ConditionalWeakTable</c>，读侧本来就没有锁。",
+            + "<c>ContractResolver._cache</c> 是 <c>ConditionalWeakTable</c>，读侧本来就没有锁。"
+            + "<em>【G2 退场后改判】</em>上面最后那一句从此没有指称的对象：<c>ContractResolver</c> 随反射解析那一侧整个删掉了，"
+            + "留在这里是因为它是本格当时的读数。接替它进扫描位的是进程级的 <c>GeneratedEntityRegistry</c>："
+            + "读是一次易失读加一次数组遍历，写才进锁 —— 实体元数据从此只有源生成这一条来路，这一格守的仍是那条路上不许出现带锁的读。",
             Pins: [
                 new Pin("三格缓存所在文件里 ConcurrentDictionary 处数", Baselines.ConcurrentReads, concurrent),
                 new Pin("G1 命中后每次取读取委托字节", Baselines.DelegateBytes, probe),
@@ -1174,7 +1182,7 @@ static class Gates
     // ---------- 第 7 行 ----------
 
     /// <summary>直接数「这次解析枚举了几个 PropertyInfo」在托管代码里做不到，能拿到的是<b>生成物本体</b>：
-    /// G1 的答案长什么样就写在 <c>.g.cs</c> 里，那里面有没有反射字样是可判的。</summary>
+    /// 生成的答案长什么样就写在 <c>.g.cs</c> 里，那里面有没有反射字样是可判的。</summary>
     static GateRow FirstMetadata(IEntitySchemaRegistry schemas, IDbProvider provider)
     {
         const string Budget = "0 次 PropertyInfo 枚举（编译期已生成）";
@@ -1182,7 +1190,7 @@ static class Gates
         var artifact = GeneratedArtifact();
 
         if (artifact is null)
-            return new GateRow("首次查询元数据构建（G1 路径）", Budget, "读不到生成物 .g.cs", Verdict.Red,
+            return new GateRow("首次查询元数据构建（源生成路径）", Budget, "读不到生成物 .g.cs", Verdict.Red,
                 "基准项目开了 EmitCompilerGeneratedFiles，读不到就说明构建配置被改了 —— 这条断言会退化成空转，所以宁可红。");
 
         var shapes = new[] { "PropertyInfo", "GetProperties", "MakeGenericMethod", "MethodInfo", "Convert.", "Activator.CreateInstance" }
@@ -1194,33 +1202,36 @@ static class Gates
         var writes = Repo.Count(artifact, "ValueConverter.To<");
 
         return new GateRow(
-            "首次查询元数据构建（G1 路径）",
+            "首次查询元数据构建（源生成路径）",
             Budget,
             $"{Path.GetRelativePath(Repo.Root, artifact)}：反射字样 {shapes.Length} 种{(shapes.Length == 0 ? "（零）" : "（" + string.Join("、", shapes.Select(x => $"{x.shape}×{x.hits}")) + ")")}；列读写成 ValueConverter.Read<> 共 {reads} 处、列写 To<> 共 {writes} 处",
             shapes.Length == 0 && reads > 0 && writes > 0 ? Verdict.Green : Verdict.Red,
-            "判的是 G1 交付物本身：列的读写在编译期已经摊平成一次取数口调用（读一律 ValueConverter.Read、写按序号落回成员），运行期没有属性枚举可数。"
+            "判的是生成器交付物本身：列的读写在编译期已经摊平成一次取数口调用（读一律 ValueConverter.Read、写按序号落回成员），运行期没有属性枚举可数。"
             + "读那一侧只数得到「摊平成了调用」，数不到「调用里省不省装箱」—— 后者在 §12.8 第 3 行，而那一条 2026-09-21 实测过一版强类型门又撤掉了（§12.7 C 末尾、§16.21）。"
             + "G2 侧那 1 处 GetProperties（ContractResolver）是它的定义而不是缺陷 —— 这一行管的是「G1 命中时不该落到 G2 身上」，"
-            + "而那件事由 §13.11 的用例钉，不靠本行。");
+            + "而那件事由 §13.11 的用例钉，不靠本行。"
+            + "<em>【G2 退场后改判】</em>上面那两句从此没有指称的对象：反射解析那一侧整个删掉了，这一行从「G1 命中时不该落到 G2 身上」"
+            + "变成「实体元数据只有这一条来路」—— 行名里的「G1 路径」同时改成了「源生成路径」，"
+            + "而它原来靠 §13.11 两条路径对拍钉着的那件事，今天由 <c>GeneratedContractTests</c> 对着删反射侧之前录下的黄金样本钉。");
     }
 
     // ---------- 第 8 行 ----------
 
     /// <summary>手法是把当前分布<b>钉成数字</b>而不是「零命中」：反射与 Convert 在这个仓库里各有其主
-    /// （G2 兜底、值漂移收容所、常量折叠、参数内联文本），「全仓库零 Convert」这种写法会当场打死 §9.3 要求存在的那一层
+    /// （DTO 与原生 SQL 物化、驱动装载、值漂移收容所、常量折叠、参数内联文本），「全仓库零 Convert」这种写法会当场打死 §9.3 要求存在的那一层
     /// —— §12.7 C 已经记过这一次自相矛盾。于是判据变成「新增要红，减少也要红」：两边都得有人来看一眼这条门禁再改基线。</summary>
     static GateRow HotPathSource()
     {
         var baseline = new (string Shape, int Hits)[]
         {
-            ("Convert.", 18),
-            (".Invoke(", 9),
+            ("Convert.", 44),
+            (".Invoke(", 11),
             ("dynamic", 0),
-            ("PropertyInfo", 9),
-            ("MakeGenericMethod", 5),
-            ("GetProperties", 1),
-            ("MethodInfo", 4),
-            ("Activator.CreateInstance", 4),
+            ("PropertyInfo", 25),
+            ("MakeGenericMethod", 4),
+            ("GetProperties", 2),
+            ("MethodInfo", 25),
+            ("Activator.CreateInstance", 2),
         };
 
         var files = Repo.Sources().ToArray();
@@ -1247,7 +1258,7 @@ static class Gates
                   + "XuguSchemaReader 读目录 NOT_NULL 的那条兜底臂（v0.32）/两家 provider 的 EnsureDatabaseExistsAsync（v0.38，见下面那一段），"
                   + "MakeGenericMethod 全在 G2 的 EntitySchemaRegistry；.Invoke 这一档从今天起要说两半："
                   + "EntitySchemaRegistry 那 4 处是反射，QuickSqlServiceCollectionExtensions 那 5 处是委托调用（不是反射），QueryEngine 那 1 处是 IncludeMany 缝合。"
-                  + "PropertyInfo 最多的一处是 ReflectionEntitySchema。"
+                  + "PropertyInfo 最多的一处是 ReflectionEntitySchema。<em>【G2 退场后改判，见本串末段】</em>"
                 : "与基线不符：" + string.Join("；", drifted) + "。")
             + " 基线抄的是 2026-09-21 的实测分布（§12.8 第 8 行那一格，另一份就是本文件的 Baselines 常量），整行注释不计。"
             + "PropertyInfo 那一档在 v0.10.2 从 7 抬到 8：多出来的一处在 ProjectionTranslator 的槽位类型判定里，"
@@ -1317,7 +1328,21 @@ static class Gates
             + "最后一条是本格自己最要紧的读数：这三档抬的落点（建库检查、DI 扩展、急切加载缝合）在变更记录那一行里<em>一次都没有出现过</em>"
             + "（SchemaSyncer / CanCreateDatabase / EnsureDatabaseExists / IncludeMany / AsSplitQuery 全为 0 次，而 §16 还把 Include 挂在 P1 保证做那一格），"
             + "也就是这几批产品代码是在没有落笔记录的情况下落地的，而这一格把它们数出来了 —— 这是「新增要红」在这一行第一次拦下的不是一次改动而是三批。补账与欠账记 §14。"
-            + "这条只数得到「src/ 里有没有」，数不到「每行执行时有没有被调到」—— 后者的账在 §12.8 第 3 行与 §12.7 C 末尾那份实测里。");
+            + "这条只数得到「src/ 里有没有」，数不到「每行执行时有没有被调到」—— 后者的账在 §12.8 第 3 行与 §12.7 C 末尾那份实测里。"
+            + "<em>【G2 退场那一笔（未发布，2026-12-13）：七档一次重钉】</em>反射解析那一侧整个删掉了（<c>EntitySchemaRegistry</c>、"
+            + "<c>G1OnlyEntitySchemaRegistry</c>、<c>ReflectionEntitySchema</c>、<c>ContractResolver</c> 四颗文件），实测从提交 19d044b 上的 "
+            + "44 ∶ 18 ∶ 0 ∶ 30 ∶ 8 ∶ 5 ∶ 28 ∶ 4 走到 44 ∶ 11 ∶ 0 ∶ 25 ∶ 4 ∶ 2 ∶ 25 ∶ 2（顺序同上，来源场 <c>obj/logs/g2-gate-2.log</c>，干净 Release 构建）。"
+            + "减少的落点逐颗对得上：.Invoke 少的 7 处里 5 处在那两颗注册表、2 处是删掉的 AddQuickSqlOrmAotSafe 重载里的委托调用；"
+            + "PropertyInfo 少的 5 处在 ContractResolver（3）与 ReflectionEntitySchema（2）；MakeGenericMethod 少的 4 处、"
+            + "MethodInfo 少的 3 处、Activator.CreateInstance 少的 2 处全在那三颗注册表文件里；GetProperties 少的 3 处是 ContractResolver。"
+            + "剩下这一份的归属：Convert. 那一档与本笔无关（44 对 44），散在值漂移收容所、常量折叠、参数内联成文本、建库检查、三家 BulkCopy 与生成器里；"
+            + ".Invoke 的 11 处里 8 处是委托（DI 的 configure 与连接串工厂 5、AdoExecutor 的连接钩子 2、QueryEngine 的 ChildTrackerFactory 1），"
+            + "另 3 处是两家 BulkCopy 对驱动类型的 MethodInfo.Invoke（MySQL 的映射构造器、PG 的 AsTask 与 DisposeAsync），落在批量的编排段而不在行循环里；"
+            + "PropertyInfo 那一档三家 BulkCopy 合计 18、MethodInfo 那一档三家合计 24，其余各一二处；MakeGenericMethod 的 4 处是 DTO/原生 SQL 物化与导航缝合的退路；"
+            + "GetProperties 的 2 处是原生 SQL 行出口按运行期 Type 读形状。"
+            + "<b>要说白的一句</b>：基线数组在本笔之前就已经与实测脱节 —— 19d044b 上干净 Release 构建的这一行是红的（44/18/… 对不上数组里原来的 18/9/…），"
+            + "中间那几批改动没有回来重钉；所以本笔是一次性追平到删除之后的分布，不是「减了几颗就抬几颗」，上面绿分支那句分布描述同样以本段为准。"
+            + "实体元数据这一侧从今天起零反射：上面剩下的全在 DTO/原生 SQL 那一层（§12.7 的 G3）、驱动装载与组装根上。");
     }
 
     // ---------- 第 9 行 ----------

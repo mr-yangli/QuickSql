@@ -25,10 +25,10 @@
 | 公共 API | `IQuery<T>` 上四颗口（Descendants / Ancestors / ToTreeAsync / ToTree）+ `ITreeQuery<T>`、`TreeRow<T>`、`TreeNode<T>`（src/QuickSql.Abstractions/Query/TreeQuery.cs） |
 | 查询模型 | `TreeRequest`（方向、父键列、锚点集、深度上限、含否自身）挂进 `QueryModel.Tree`，并**进规范文本**（QueryModelPrinter 的 TREE 行） |
 | 取闭包 | `QueryEngine.Tree.cs`：一句取片 / 逐层爬；IN 臂复用共用发射段 `QueryInBatchesAsync`（新参 `extraPredicate`，既有四个调用点不递 → 句子逐字节同形） |
-| 键读口 | 新增按列序的非泛型读口 `IBoxedEntityAccessor` + `IEntitySchemaRegistry.Accessors(Type)`：G1 侧交回生成期写死的强转（`EntityFactsWriter` 多一行实现），G2 侧交回 `ReflectionEntitySchema` 启动期编译好的那张委托表。树形闭包的键与父键读数走这一颗——**热路径上不再按名字反射读成员**，也不再为每型每名付一轮 `MemberAccessors` 定位 |
+| 键读口 | 新增按列序的非泛型读口 `IBoxedEntityAccessor` + `IEntitySchemaRegistry.Accessors(Type)`：只有生成侧一种实现，按列序强转读（`EntityFactsWriter` 多一行实现）。树形闭包的键与父键读数走这一颗——**热路径上不再按名字反射读成员**，也不再为每型每名付一轮 `MemberAccessors` 定位 |
 | 键表比较 | `visited`/`byKey`/`byParent`/`DistinctKeys` 一律 `StructuralComparer`，并让它覆盖 `byte[]`（含 `object[]` 复合键里的 binary 分量）；`Path` 里的二进制段打十六进制。默认比较器按引用相等，而每一趟物化都新建一只数组——那样每个节点都"找不到父"，交回扁表且库里不报错（审出的 P1）。 |
 | 缝合 | `Stitch`：`ParentKey` 一次分桶 + BFS 落 `Depth`/`Path`，O(n)；环上余行升为根 |
-| 键读口 | 新增按列序的非泛型读口 `IBoxedEntityAccessor` + `IEntitySchemaRegistry.Accessors(Type)`：G1 侧交回生成期写死的强转（`EntityFactsWriter` 多一行实现），G2 侧交回 `ReflectionEntitySchema` 启动期编译好的那张委托表。树形闭包的键与父键读数走这一颗——**热路径上不再按名字反射读成员**，也不再为每型每名付一轮 `MemberAccessors` 定位 |
+| 键读口 | 新增按列序的非泛型读口 `IBoxedEntityAccessor` + `IEntitySchemaRegistry.Accessors(Type)`：只有生成侧一种实现，按列序强转读（`EntityFactsWriter` 多一行实现）。树形闭包的键与父键读数走这一颗——**热路径上不再按名字反射读成员**，也不再为每型每名付一轮 `MemberAccessors` 定位 |
 | 守卫 | 投影 / 急切加载 / 拆查 / WithSql / 派生 / 集合运算 / 联表 / 分组 / 分页 / 分表 / 复合主键 / 父键不是一颗列 / null 锚点 / 整片缺片界定 / 深度上限 ≤ 0 / 与主键不同型 / 逐层爬配 `WithCache` —— 全部**接链当场响** |
 | 顺带修的 | 契约优先级那一格：命名约定的自增不再盖掉显式 `IsIdentity=No` 声明（详见 §9，带反验） |
 | 用例 | 离线 `TreeQueryTests` 25 颗 + 接缝 `MetadataEquivalenceTests.The_boxed_value_getter_...` 1 颗 + 约定优先级 2 颗；活库 `TreePathTests` 14 颗（SQLite/PG 各 14 绿；SqlServer/MySQL/OceanBase/虚谷 各 13 绿 + 1 skip——二进制键建表拦在 CodeFirst 那格，理由写在用例里）。全量离线册 1628 绿 |

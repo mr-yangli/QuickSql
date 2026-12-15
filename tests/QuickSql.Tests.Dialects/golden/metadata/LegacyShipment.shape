@@ -1,0 +1,11 @@
+table = -.QuickSqlLegacyShipment comment=-
+split = -
+source = -
+stable = -
+primary = ShipmentId
+nav = (0)
+coll = (0)
+[0] ShipmentId clr=Int32 col=ShipmentId len=Char:-/-B unicode=True null=False spoken=True key=True identity=True conc=False prec=-/- store=INT comment=- origin=Convention: QuickSqlLegacyShipment.ShipmentId ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列; 自增 ← 约定：整型主键
+[1] CarrierCode clr=String col=carrier_code len=Char:32/64B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=NVARCHAR(32) comment=- origin=DataAccessAnnotation: QuickSqlLegacyShipment.carrier_code ← [Column("carrier_code")]; 长度 ← [StringLength(32)]; 可空 ← [Required]
+[2] Weight clr=Decimal col=Weight len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=decimal(18,4) comment=- origin=Convention: QuickSqlLegacyShipment.Weight ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列
+[3] DispatchedAt clr=Nullable`1 col=DispatchedAt len=Char:-/-B unicode=True null=True spoken=True key=False identity=False conc=False prec=-/- store=DATETIME2(3) comment=- origin=Convention: QuickSqlLegacyShipment.DispatchedAt ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← C# 可空 ⇒ 可空列

@@ -1,9 +1,9 @@
+using System.ComponentModel;
+using System.ComponentModel.DataAnnotations.Schema;
 using System.Data;
 using System.Data.Common;
-using System.ComponentModel;
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Providers.ClickHouse;
 using QuickSql.Query;
@@ -62,18 +62,10 @@ public sealed class ClickHouseDialectTests
 
     /// <summary>ddl-qualified 那一格的组装根：本家没有默认 public 那颗兜底 —— <see cref="TableInfo.Schema"/>
     /// 为 null 时发不出限定名，读侧按 <c>currentDatabase()</c> 问。这一档的"表放在场外的 database"
-    /// 由 <see cref="ModelConfiguration"/> 自建（与 DuckDB 册 <c>ormWithSchema</c> 同一写法，
-    /// 实体因带索引换成 <see cref="SessionToken"/>）。</summary>
+    /// 写在 <see cref="AppSessionToken"/> 的 [Table] 上（与 DuckDB 册 <c>ormWithSchema</c> 同一写法；
+    /// 实体不带索引，因为本家的建表遇契约索引整格拒）。</summary>
     static QuickSqlOrm ormWithSchema()
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<SessionToken>().ToTable("QuickSqlSessionToken", "app");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
-    }
+        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString });
 
     // ── 注册面：库种与内建表的那颗键 ────────────────────────────────
 
@@ -161,14 +153,14 @@ public sealed class ClickHouseDialectTests
     }
 
     /// <summary>注释两槽与跳过索引那几格的夹具：表注释（[Description] 打类上）、列注释（打属性上）、
-    /// 跳过索引三颗（两颗列挂、一颗类挂表达式式）。名字故意不入 TestInfra 全家福 —— 这一册走 G2
-    /// 反射解析那一侧就够（生成器不认它，未标注实体退 G2，§12.7 同一条）；两颗管线（G1 ∶ G2）的
-    /// 对拍纪律由共用收尾器兜住，夹具不进那套对拍阵容。</summary>
+    /// 跳过索引三颗（两颗列挂、一颗类挂表达式式）。名字故意不入 TestInfra 全家福 —— 它只归这一册用；
+    /// 表名照类名，所以下面每一条 ALTER 上的 "ProbeClick" 不变。</summary>
+    [Table("ProbeClick")]
     [Description("点击事件表，probe 夹具一颗")]
     // 类挂那一形：必须给表达式的形状 —— 表达式原样抄（"toMinute(EventAt)"，收尾器两边同一句管）。
-    // 表注释与表级声明两颗都挂类头，GetCustomAttributes 按声明序取，与反射侧次序一致。
+    // 表注释与表级声明两颗都挂类头，生成器按声明序取。
     [ClickHouseSkipIndex(SkipIndexKind.BloomFilter, Expression = "toMinute(EventAt)", Granularity = 2)]
-    sealed class ProbeClick
+    internal sealed class ProbeClick
     {
         public int Id { get; set; }
 
@@ -231,7 +223,7 @@ public sealed class ClickHouseDialectTests
     [Fact]
     public void An_explicit_database_qualifies_the_table_exactly_as_the_contract_writes_it()
     {
-        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<SessionToken>()));
+        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<AppSessionToken>()));
 
         Verify("ddl-qualified", sql);
 

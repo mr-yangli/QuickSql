@@ -4,6 +4,7 @@ using QuickSql.Materialization;
 using QuickSql.Metadata;
 using QuickSql.Query.Filters;
 using QuickSql.Query.Model;
+using QuickSql.Schema;
 using QuickSql.Sql;
 using QuickSql.Tracking;
 using QuickSql.Translation;
@@ -688,7 +689,7 @@ sealed partial class QueryEngine
         throw new QuickSqlException(
             $"实体 {contract.ClrType.Name} 上没有名为 {memberName} 的导航属性。" +
             $"已注册的关系：{string.Join(", ", contract.Relationships.Select(r => r.MemberName).DefaultIfEmpty("(无)"))}。" +
-            "请确认属性名拼写正确，且已在契约中配置（Fluent 或注解）。");
+            "请确认属性名拼写正确，且已在契约中配置（注解）。");
     }
 
     /// <summary>构建 LEFT JOIN 的 ON 条件：依赖侧的 FK 列 = 主端实体的 PK 列，
@@ -705,7 +706,7 @@ sealed partial class QueryEngine
         if (targetKeys.Length == 0)
             throw new QuickSqlException(
                 $"目标实体 {targetContract.ClrType.Name} 没有主键，无法构建 Include 的 JOIN 条件。" +
-                "请为该实体配置主键（[Key] 注解或 Fluent API）。");
+                "请为该实体配置主键（[Key] 注解，或名为 Id/{实体名}Id 的整型属性）。");
 
         if (relationship.ColumnNames.Count != targetKeys.Length)
             throw new QuickSqlException(
@@ -959,7 +960,7 @@ sealed partial class QueryEngine
             }
         }
 
-        if (ContractResolver.ResolveDeclaredFkColumns(parentContract, childContract, memberName) is { } declaredColumns)
+        if (DeclaredForeignKeys.ResolveDeclaredFkColumns(parentContract, childContract, memberName) is { } declaredColumns)
             return declaredColumns;
 
         var parentTypeName = parentContract.ClrType.Name;
@@ -990,7 +991,7 @@ sealed partial class QueryEngine
                 throw new QuickSqlException(
                     $"无法发现子实体 {childContract.ClrType.Name} 指向父实体 {parentContract.ClrType.Name} 的外键列。" +
                     $"约定匹配失败：在子实体上找不到 {(parentKeys.Length == 1 ? $"\"{parentTypeName}Id\" 或 \"{parentTypeName}{parentKeys[0].ColumnName}\"" : $"\"{name}\"")}。" +
-                    "请在子实体上配置引用导航或在 Fluent API 中显式指定外键。");
+                    "请在子实体上用 [ForeignKey] 显式指定外键成员。");
 
             compositeNames.Add(name);
         }

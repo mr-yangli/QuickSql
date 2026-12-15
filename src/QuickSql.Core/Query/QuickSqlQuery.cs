@@ -11,7 +11,7 @@ namespace QuickSql.Query;
 /// 读侧每个落地类型付的是同一笔账：翻译 lambda 要反射读闭包成员，DTO/匿名投影要编译表达式树。</summary>
 static class TranslationCost
 {
-    public const string Message = "翻译 lambda 要反射读闭包成员，DTO/匿名投影要编译表达式树（§5.10 的 G2/G3）。G1 预翻译接管后与本类一起摘掉。";
+    public const string Message = "翻译 lambda 要反射读闭包成员，DTO/匿名投影要编译表达式树（§5.10）。";
 }
 
 /// <summary>链式对象背后那台引擎的口。关联子查询要在表达式树里把捕获的链式对象求回 QueryEngine，

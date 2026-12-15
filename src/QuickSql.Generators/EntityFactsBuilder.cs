@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -7,18 +8,15 @@ using System.Xml.Linq;
 
 namespace QuickSql.Generators;
 
-/// <summary>解析链的编译期实现，逐条对着 ContractResolver 写：层优先级、每层的 note 文本、
-/// 成员被跳过的条件都要一致——两侧一致性由逐字段相等断言兜住，这里改一句话术那一层就会红。
-/// 唯一的刻意例外是 Build 的 xmlDocComments 那一档：源码注释只有编译器看得见，反射侧没有这份来源，
-/// 它一旦开着两侧对同一张表就能给出不同备注，默认关正是为了让"开它"是一次签字而不是一次顺带。</summary>
+/// <summary>解析链的编译期实现——QuickSql 元数据的唯一出处（§12.7 A）。层优先级与每层的 note 文本
+/// 在反射兜底（G2）移除之前由两侧逐字段相等的对拍钉住，那一批读数冻结在
+/// QuickSql.Tests.Dialects/golden/metadata/ 下，今天由 GeneratedContractTests 对着它比。
+/// 每一句话术都进 origin，Explain() 与校验失败消息上看得见，所以改一句就是一处可见的行为变化。</summary>
 sealed class BuildOutcome
 {
     public EntityModel? Model;
 
     public List<Diagnostic> Diagnostics = [];
-
-    /// <summary>QuickSqlAotStrict 开关的本次编译读数：QuickSql003 按它挑 Info 还是 Warning。</summary>
-    public bool AotStrict;
 }
 
 static class EntityFactsBuilder
@@ -58,45 +56,48 @@ static class EntityFactsBuilder
         "System.DateOnly", "System.TimeOnly", "System.TimeSpan",
     ];
 
-    /// <summary>xmlDocComments 是整条链上唯一一颗 G1 独有的来源：源码里的 /// summary 只有编译器看得见，
-    /// 反射侧没有这一份。开着它，同一张表在两条启动路径上就能给出两个备注（对拍的 comment= 那一格会红），
+    /// <summary>xmlDocComments 是整条链上唯一一颗只有编译器看得见的来源：源码里的 /// summary
+    /// 不会进编译产物。它会把开发期注释搬进库的备注（列级同步照着它改 COMMENT），误开的代价比误关大，
     /// 所以默认关、且只在消费方点名后才生效——"开它"要是一次签字，不是一次顺带。</summary>
-    public static BuildOutcome Build(GeneratorAttributeSyntaxContext context, bool xmlDocComments, bool aotStrict)
+    public static BuildOutcome Build(GeneratorAttributeSyntaxContext context, bool xmlDocComments)
     {
-        var outcome = new BuildOutcome { AotStrict = aotStrict };
+        var outcome = new BuildOutcome();
         var entity = (INamedTypeSymbol)context.TargetSymbol;
         var at = context.TargetNode.GetLocation();
-        var attributes = entity.GetAttributes();
 
         if (entity.IsGenericType || entity.IsUnboundGenericType)
-            return Blocked(outcome, at, "泛型实体");
+            return Blocked(outcome, entity, at, "是泛型实体", "泛型实体的列要等类型实参定了才算得出来；给它一个具体的非泛型实体类型");
 
-        // G1 的 New/FromRow 都写 `new T()`：抽象类即使有公共无参构造也不能实例化，
-        // 不能把它当成普通的「不走 G1」放过去，否则产出的源码必然编译失败。
+        // 生成的读写口是同程序集里另一处源码对实体成员的直接访问：private/protected 的嵌套类型它看不见，
+        // 产出的源码必然编译失败。
+        if (!VisibleToGeneratedCode(entity))
+            return Blocked(outcome, entity, at, "对生成的源码不可见", "把它和它的外层类型都声明成 public 或 internal");
+
+        // 生成的 New/FromRow 都写 `new T()`：抽象类即使有公共无参构造也不能实例化，
+        // 不能把它当成普通的「不生成」放过去，否则产出的源码必然编译失败。
         // 静态类没有实例构造器，仍由下面既有的 QuickSql003 门槛拒绝，不扩大这条诊断的形状。
         if (entity.IsAbstract && !entity.IsStatic)
         {
             outcome.Diagnostics.Add(Diagnostic.Create(QuickSqlDiagnostics.AbstractMappedEntity, at,
-                $"实体 {entity.Name} 是抽象类，G1 生成的 `new T()` 无法实例化抽象类型；"
+                $"实体 {entity.Name} 是抽象类，生成的 `new T()` 无法实例化抽象类型；"
                 + "请移除 [Table] 或改为具体实体。"));
 
             return outcome;
         }
 
-        if (entity.BaseType is { SpecialType: not SpecialType.System_Object })
-            return Blocked(outcome, at, "有基类：继承来的属性列序与反射侧的 MetadataToken 序对不齐");
-
-        // G1 的门槛留在公共这一格：生成的那一行是字面的 `new T()`，非公共的无参构造在生成侧编不出来
-        // （而 G2 反射侧认非公共）——这条挡住的是"少一份编译期事实册"，不是"这颗实体不能物化"。
+        // 物化器写的是字面的 `new T()`，非公共的无参构造在生成侧编不出来。
         if (!entity.InstanceConstructors.Any(static c => c.Parameters.IsEmpty && c.DeclaredAccessibility == Accessibility.Public))
-            return Blocked(outcome, at, "无参构造器不是公共的，`new T()` 在生成侧编不出来");
+            return Blocked(outcome, entity, at, "没有公共无参构造器", "给它一个 public 的无参构造器（带参构造与工厂方法可以照留）");
 
-        var dataTable = Find(attributes, DataSchemaTable);
+        // [Table] 只认实体自己挂着的那一颗：生成器就是被它触发的，基类那一颗管不到派生类的表名。
+        var dataTable = Find(entity.GetAttributes(), DataSchemaTable);
+        var attributes = ClassAttributes(entity);
 
         var model = new EntityModel
         {
             Namespace = entity.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() : "",
             Entity = TypeExpression(entity),
+            EntityName = entity.Name,
             Name = GeneratedName(entity),
             TableName = Text(dataTable, 0, "Name") ?? entity.Name,
             TableSchema = Text(dataTable, -1, "Schema"),
@@ -110,27 +111,19 @@ static class EntityFactsBuilder
         var conflicts = false;
         var navigations = new List<IPropertySymbol>();
 
-        foreach (var property in entity.GetMembers().OfType<IPropertySymbol>())
+        foreach (var property in InheritedProperties(entity))
         {
-            if (property.DeclaredAccessibility != Accessibility.Public || property.IsStatic || property.IsIndexer)
-                continue;
-
-            // 显式排除先判：一颗 [NotMapped] 打在导航属性上就只是"不映射",不是一条关系
-            // （反射侧 ReadMembers 的 if-else 链同一次序，两侧必须同一条链）。
+            // 显式排除先判：一颗 [NotMapped] 打在导航属性上就只是"不映射",不是一条关系。
             if (IsExplicitlyIgnored(property))
                 continue;
 
-            // 没有写口 ⇒ 既落不回值也不是数据。这一格按"有没有设置器"问，而不是按"设置器公不公开"：
-            // { get; protected set; } 与 { get; init; } 都落得回值，把它们一起摘掉
-            // 会让整族 ABP 实体的键与明细列凭空消失。反射侧 ReadMembers 同一位置同一判据。
+            // 没有写口 ⇒ 既落不回值也不是数据（public bool X => Type == … 那一形是算法）。
             if (property.SetMethod is null)
                 continue;
 
             if (!IsColumnShape(property.Type))
             {
-                // 两格导航都收，收在同一份列表里按声明序：反射侧那一格是按 MetadataToken 序
-                // 一次走完的，而对拍比的是逐行相等（顺序也算内容），分成两份列表去产出会把
-                // "先声明集合再声明引用"那一张实体判成分叉。
+                // 两格导航都收，收在同一份列表里按声明序。
                 if (IsReferenceNavigation(property.Type))
                     navigations.Add(property);
                 else if (property.GetMethod is not null && CollectionElementOf(property.Type) is not null)
@@ -159,18 +152,100 @@ static class EntityFactsBuilder
             return outcome;
 
         if (model.Columns.Count == 0)
-            return Blocked(outcome, at, "没有可映射的公共属性");
+            return Blocked(outcome, entity, at, "没有可映射的公共属性", "至少给一个公共可读写的属性，或者摘掉 [Table]——没有列的实体建不出表");
 
         outcome.Model = model;
 
         return outcome;
     }
 
+    /// <summary>列与导航的成员来源：沿基类链收公共实例属性，最基类在前、同一层按声明序——
+    /// 契约列序因此是「基类的列先建、派生类的列后建」。先自派生向基类走一遍是为了让同名成员以最派生的
+    /// 声明为准（new 隐藏与 override 那两形），再翻回「基类在前」交出去。
+    /// 有基类曾经是不生成的原因：那时要对齐反射侧的 MetadataToken 序；没有反射侧之后，这里是列序唯一的出处。</summary>
+    static List<IPropertySymbol> InheritedProperties(INamedTypeSymbol entity)
+    {
+        var chain = new List<INamedTypeSymbol>();
+
+        for (var type = entity; type is { SpecialType: not SpecialType.System_Object } && type.TypeKind == TypeKind.Class; type = type.BaseType)
+            chain.Add(type);
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        // 每一层各自收一份（层内保持声明序）：先按「自派生向基类」走，是为了让同名成员以最派生的声明为准。
+        var levels = new List<List<IPropertySymbol>>();
+
+        foreach (var type in chain)
+        {
+            var level = new List<IPropertySymbol>();
+
+            foreach (var property in type.GetMembers().OfType<IPropertySymbol>())
+            {
+                if (property.DeclaredAccessibility != Accessibility.Public || property.IsStatic || property.IsIndexer)
+                    continue;
+
+                if (seen.Add(property.Name))
+                    level.Add(property);
+            }
+
+            levels.Add(level);
+        }
+
+        // 只翻层级、不翻层内次序：交出去的是「最基类在前、同一层按声明序」。
+        levels.Reverse();
+
+        return [.. levels.SelectMany(static level => level)];
+    }
+
+    /// <summary>类挂注解的生效集合：实体自己声明的那一批在前，基类的按「自派生向基类」跟在后面；
+    /// [AttributeUsage(Inherited = false)] 的那几颗不从基类带下来——与反射读注解时的继承规则同一形状。</summary>
+    static List<AttributeData> ClassAttributes(INamedTypeSymbol entity)
+    {
+        var result = new List<AttributeData>(entity.GetAttributes());
+
+        for (var type = entity.BaseType; type is { SpecialType: not SpecialType.System_Object } && type.TypeKind == TypeKind.Class; type = type.BaseType)
+        {
+            foreach (var attribute in type.GetAttributes())
+            {
+                if (IsInheritable(attribute))
+                    result.Add(attribute);
+            }
+        }
+
+        return result;
+    }
+
+    static bool IsInheritable(AttributeData attribute)
+    {
+        if (attribute.AttributeClass is not { } declared)
+            return true;
+
+        foreach (var usage in declared.GetAttributes())
+        {
+            if (Name(usage) != "System.AttributeUsageAttribute")
+                continue;
+
+            foreach (var pair in usage.NamedArguments)
+            {
+                if (pair.Key == "Inherited" && pair.Value.Value is false)
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>属性注解的生效集合：读声明处。override 那一形最派生的声明自己一个注解都没挂时，
+    /// 沿用被覆写那一层的——基类写了 [Required] 而 override 只改访问器的实体，必填不该在半路丢掉。</summary>
+    static ImmutableArray<AttributeData> DeclaredAttributes(IPropertySymbol property)
+        => property.GetAttributes() is { Length: > 0 } own ? own
+           : property.OverriddenProperty is { } overridden ? DeclaredAttributes(overridden)
+           : property.GetAttributes();
+
     /// <summary>调用点已经判过"显式排除"与"这一格是不是列的形状"，所以这里只做逐层取值。</summary>
     static ColumnModel? ColumnOf(
         IPropertySymbol property, EntityModel model, BuildOutcome outcome, Location entityLocation, ref bool conflicts, bool xmlDocComments)
     {
-        var declared = property.GetAttributes();
+        var declared = DeclaredAttributes(property);
         var column = Find(declared, QuickSqlColumn);
         var dataColumn = Find(declared, DataSchemaColumn);
         var type = property.Type;
@@ -191,13 +266,16 @@ static class EntityFactsBuilder
             return null;
         }
 
-        var writable = property.SetMethod is { DeclaredAccessibility: Accessibility.Public } && !IsInitOnly(property);
+        // 物化器按列序直接赋值、键读口直接取值，所以读写口都得是公共的；init 由编译器把着不许事后赋值。
+        // 元数据程序集里的 init 在语法树上没有身影，符号自己带着那一格。
+        var writable = property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } && !IsInitOnly(property);
 
         if (property.GetMethod is not { DeclaredAccessibility: Accessibility.Public } || !writable)
         {
             outcome.Diagnostics.Add(Diagnostic.Create(
-                outcome.AotStrict ? QuickSqlDiagnostics.NotGeneratedStrict : QuickSqlDiagnostics.NotGenerated, entityLocation,
-                $"实体 {model.Name} 的属性 {property.Name} 不是公共可读写的（init 或受限 set），G1 不生成该实体，退回 G2（§12.7）。"));
+                QuickSqlDiagnostics.NotGenerated, entityLocation,
+                $"实体 {model.EntityName} 的属性 {property.Name} 不是公共可读写的（init 或受限 set）："
+                + "物化器要按列序直接读写属性，QuickSql 没有反射兜底。请把读写口放开为 public，或用 [NotMapped] 把它排除出列。"));
 
             conflicts = true;
 
@@ -211,7 +289,7 @@ static class EntityFactsBuilder
             Text(dataColumn, 0, "Name") is { } dataName ? (dataName, "DataAccessAnnotation", $"[Column(\"{dataName}\")]")
             : (name, "Convention", "约定：属性名");
 
-        // 三态与反射侧同一口径：写了的（含 0 与负数）原样进事实，"未声明"那一档才是 null。
+        // 宽度的三态：写了的（含 0 与负数）原样进事实，"未声明"那一档才是 null。
         // 非正数 = 声明者明确说过"不要上限"，收尾时不吃 orm 的默认长度。
         var (lengthValue, lengthNote) =
             declaredLength is { } quick ? ((int?)quick, $"[QuickColumn(Length={quick})]")
@@ -221,21 +299,19 @@ static class EntityFactsBuilder
 
         var (isNullable, nullableNote, nullabilityDeclared) = NullableOf(type, property, column, required);
 
-        // 没打标记就不写来源：G2 侧那一格同样是 null，而对拍比的是整个 ColumnFacts——
-        // 这里多写一句常量就是「两侧各自都合理、但文本不一样」。
-        // 名字约定与反射侧同一条：ConcurrencyStamp 直接认成应用给值的并发列。
+        // 没打标记就不写来源（那一格是 null）；名字约定：ConcurrencyStamp 直接认成应用给值的并发列。
         var tokenAttribute = Find(declared, QuickSqlConcurrency);
         var conventionToken = name == "ConcurrencyStamp";
         var concurrency = tokenAttribute is not null || conventionToken;
 
-        // 应用给值那一族（第三族）：AppSetsValue 显式声明，或 ConcurrencyStamp 名字约定
-        //（与反射侧同一条判据）。Fluent 那一档生成期整体上看不见。
+        // 应用给值那一族（第三族）：AppSetsValue 显式声明，或 ConcurrencyStamp 名字约定。
         var appSets = false;
 
         if (concurrency)
         {
             if (tokenAttribute is not null)
-                appSets = Tri(tokenAttribute, "AppSetsValue") == 1;
+                // 第三族靠构造器实参声明（[ConcurrencyToken(true)]）；AppSetsValue 是只读属性，没有具名实参那一形。
+                appSets = Argument(tokenAttribute, 0)?.Value is true;
             else
                 appSets = conventionToken;
         }
@@ -260,14 +336,14 @@ static class EntityFactsBuilder
             Precision = Positive(Number(column, -1, "Precision")),
             Scale = Positive(Number(column, -1, "Scale")),
             StoreType = Text(dataColumn, -1, "TypeName"),
-            // 备注的链与反射侧同一条（[Description] > [Display(Description)] > [Display(Name)]），
+            // 备注的链：[Description] > [Display(Description)] > [Display(Name)]，
             // 文档注释接在链尾兜底：写过显式备注就不轮到它。
             Comment = Text(Find(declared, ScDescription), 0, "Description")
                       ?? Text(Find(declared, DataDisplay), -1, "Description")
                       ?? Text(Find(declared, DataDisplay), -1, "Name")
                       ?? (xmlDocComments ? SummaryOf(property) : null),
             // 默认值的字面量档在生成期先拦一遍：生成器物理上产不出"任意对象"的字面量；
-            // DateTime/byte[]/枚举由反射侧收尾那一格拒，两侧的话术同源、判据同表。
+            // 漏网的 DateTime/byte[]/枚举由运行期收尾那一格再拒一次，两处话术同源、判据同表。
             DefaultValue = DefaultValueOf(property, declared, outcome, entityLocation),
             IsString = Core(type).SpecialType == SpecialType.System_String,
             DirectArm = DirectArmOf(type),
@@ -277,7 +353,7 @@ static class EntityFactsBuilder
 
     /// <summary>默认值那一格的生成期半边：字面量档（string/bool/整型/浮点/decimal）把值原样带回去，
     /// 其余档（生成器产不出字面量的对象、值域不要的 DateTime/byte[]/枚举）当场出 QuickSql007
-    /// 并照常生成其余各格——反射侧用同一张值域表拒，两侧的话术要点名同一个理由。</summary>
+    /// 并照常生成其余各格；漏网的那几种运行期收尾用同一张值域表再拒一次，两处话术点名同一个理由。</summary>
     static object? DefaultValueOf(
         IPropertySymbol property, IEnumerable<AttributeData> declared, BuildOutcome outcome, Location entityLocation)
     {
@@ -337,9 +413,9 @@ static class EntityFactsBuilder
         return IsNullableValue(type) ? "ReadNullable" + arm : "Read" + arm;
     }
 
-    /// <summary>可空性的五档判定，顺序与 ContractResolver.ResolveNullable 一字不差
-    /// （第一档 Fluent 在编译期不存在，所以从自研属性起）。第三颗是"这句非空到底有没有人说过"——
-    /// 可空上下文之外（NullableAnnotation.None）说的是"我没表过态"，它把必填尺子摘掉，而不改列的形状。</summary>
+    /// <summary>可空性的五档判定，自上而下第一个说话的赢：主键声明、自研属性、[Required]、值类型、C# 可空标注。
+    /// 第三颗是"这句非空到底有没有人说过"——可空上下文之外（NullableAnnotation.None）说的是"我没表过态"，
+    /// 它把必填尺子摘掉，而不改列的形状。</summary>
     static (bool, string, bool) NullableOf(ITypeSymbol type, IPropertySymbol property, AttributeData? column, AttributeData? required)
     {
         if (Tri(column, "IsPrimary") == 1)
@@ -362,9 +438,7 @@ static class EntityFactsBuilder
         if (type.IsValueType && !IsNullableValue(type))
             return (false, "值类型非 Nullable ⇒ 非空列", true);
 
-        // 反射侧读的是 NullabilityInfoContext 的 WriteState（三态），而编译期这一侧的
-        // NullableAnnotation.None 正是 WriteState=Unknown 那一格：可空上下文之外
-        // （#nullable disable、没带可空元数据的引用程序集）。两侧在这一格必须同形（逐字段对拍）。
+        // NullableAnnotation.None 是"可空上下文之外"那一格（#nullable disable、没带可空元数据的引用程序集）。
         if (property.NullableAnnotation == NullableAnnotation.None)
             return (false, "C# 没表过态（可空上下文之外）⇒ 建表按非空列，不落必填尺子", false);
 
@@ -373,22 +447,18 @@ static class EntityFactsBuilder
         return (annotated, annotated ? "C# 可空 ⇒ 可空列" : "C# 非空 ⇒ 非空列", true);
     }
 
-    /// <summary>「被显式排除」= [NotMapped]（系统注解）。反射侧同一句判定，且在链条上同一位置：
-    /// 排在类型判定之前，所以打在导航属性上的那颗 [NotMapped] 只是"不映射"，不会被当成关系。</summary>
+    /// <summary>「被显式排除」= [NotMapped]（系统注解）。它在链条上排在类型判定之前，
+    /// 所以打在导航属性上的那颗 [NotMapped] 只是"不映射"，不会被当成关系。</summary>
     static bool IsExplicitlyIgnored(IPropertySymbol property)
-    {
-        var declared = property.GetAttributes();
+        => Find(DeclaredAttributes(property), DataNotMapped) is not null;
 
-        return Find(declared, DataNotMapped) is not null;
-    }
-
-    /// <summary>能进列清单的形状：byte[] 单独放行，其余要落在可映射闭包里。反射侧同一句。</summary>
+    /// <summary>能进列清单的形状：byte[] 单独放行，其余要落在可映射闭包里。</summary>
     static bool IsColumnShape(ITypeSymbol type)
         => type is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte } || IsMappable(type);
 
     /// <summary>引用导航 = 类类型、不是 string、不是集合形态（byte[] 与 List〈T〉都在这条上
     /// 落到"不可映射而跳过"）。判定不要求目标是实体：Uri 配 UriId 也会成一条边，
-    /// 而这条边唯一的用法（写序）对没有跟踪档的类型天然无效。反射侧同一条。</summary>
+    /// 而这条边唯一的用法（写序）对没有跟踪档的类型天然无效。</summary>
     static bool IsReferenceNavigation(ITypeSymbol type)
     {
         var core = Core(type);
@@ -398,8 +468,8 @@ static class EntityFactsBuilder
                && !ImplementsEnumerable(core);
     }
 
-    /// <summary>IEnumerable（非泛型那一颗）是所有集合形态的公共祖先，与反射侧
-    /// typeof(IEnumerable).IsAssignableFrom 同一问句。自算闭包而不调 Compilation.GetSpecialType：
+    /// <summary>IEnumerable（非泛型那一颗）是所有集合形态的公共祖先，等价于问
+    /// typeof(IEnumerable).IsAssignableFrom。自算闭包而不调 Compilation.GetSpecialType：
     /// 生成器手里没有 Compilation，而多引一份上下文只为这一问不值。</summary>
     static bool ImplementsEnumerable(ITypeSymbol type)
     {
@@ -439,14 +509,14 @@ static class EntityFactsBuilder
                     IsCollection = true,
                     Cascade = !IsNoCascade(property, entity),
                     CollectionType = TypeExpression(property.Type),
-                    CollectionWritable = property.SetMethod is { DeclaredAccessibility: Accessibility.Public } && !IsInitOnly(property),
+                    CollectionWritable = HasPublicWrite(property),
                     CollectionAppendable = IsAppendableCollection(property.Type, child),
                 });
 
                 continue;
             }
 
-            // 显式声明：写了却没那一列 = 配置错，编译期就得说（反射侧是启动期抛同一句话）。
+            // 显式声明：写了却没那一列 = 配置错，编译期就得说。
             if (declared is not null)
             {
                 foreach (var member in declared)
@@ -467,7 +537,7 @@ static class EntityFactsBuilder
                     Members = [.. declared],
                     Layer = "DataAccessAnnotation",
                     Note = $"[ForeignKey(\"{string.Join(",", declared)}\")]",
-                    Writable = property.SetMethod is { DeclaredAccessibility: Accessibility.Public } && !IsInitOnly(property),
+                    Writable = HasPublicWrite(property),
                 });
 
                 continue;
@@ -486,14 +556,14 @@ static class EntityFactsBuilder
                 Members = [convention],
                 Layer = "Convention",
                 Note = $"约定：{property.Name} ⇒ {convention}",
-                Writable = property.SetMethod is { DeclaredAccessibility: Accessibility.Public } && !IsInitOnly(property),
+                Writable = HasPublicWrite(property),
             });
         }
     }
 
     /// <summary>集合导航的元素型：收下 IEnumerable（非泛型那一颗）又不是 string 的形状，
     /// 取它 IEnumerable〈T〉 的那个 T，只有类形态的才算子行（List〈string〉是标签、Dictionary 的元素
-    /// 是结构体，给它们出一条边等于让 Add 在根本没有子行的地方找外键）。反射侧同一条。</summary>
+    /// 是结构体，给它们出一条边等于让 Add 在根本没有子行的地方找外键）。</summary>
     static ITypeSymbol? CollectionElementOf(ITypeSymbol type)
     {
         var core = Core(type);
@@ -514,11 +584,11 @@ static class EntityFactsBuilder
         return null;
     }
 
-    /// <summary>集合声明类型可不可追加：实现 ICollection&lt;TChild&gt;（即有 Add(TChild)）。反射侧
-    /// BindCollectionCore 的 appendable 问的是 GetMethod("Add",[elementType])，这里取它的编译期<em>保守子集</em>——
+    /// <summary>集合声明类型可不可追加：实现 ICollection&lt;TChild&gt;（即有 Add(TChild)）。
     /// ICollection&lt;T&gt; 一定有 Add(T)，List/Collection/IList/ICollection 都实现它故判 true；
-    /// IEnumerable/IReadOnlyList/数组不实现故判 false。自定义 Add 但不实现 ICollection&lt;T&gt; 的罕见形状判 false
-    /// 退回反射侧（行为不变，只是不生成委托）——保守是为了不在生成期镜像错形状。</summary>
+    /// IEnumerable/IReadOnlyList/数组不实现故判 false。自定义 Add 但不实现 ICollection&lt;T&gt; 的罕见形状
+    /// 判 false，那一档不带生成的集合委托、缝合走 MemberAccessors 的启动期编译委托（行为不变）——
+    /// 保守是为了不在生成期镜像错形状。</summary>
     static bool IsAppendableCollection(ITypeSymbol type, ITypeSymbol element)
     {
         if (IsICollectionOf(type, element))
@@ -535,17 +605,17 @@ static class EntityFactsBuilder
         => type is INamedTypeSymbol { IsGenericType: true, ConstructedFrom.SpecialType: SpecialType.System_Collections_Generic_ICollection_T } named
            && SymbolEqualityComparer.Default.Equals(named.TypeArguments[0], element);
 
-    /// <summary>[NoCascade] 的两档：打在实体上这一张表的导航都不带人，打在那根集合导航上只有它不带。
-    /// 级联缺省为开，所以这里只判退出（反射侧同一条）。</summary>
+    /// <summary>[NoCascade] 的两档：打在实体上这一张表的导航都不带人（基类挂的那一颗对继承来的导航同样算数），
+    /// 打在那根集合导航上只有它不带。级联缺省为开，所以这里只判退出。</summary>
     static bool IsNoCascade(IPropertySymbol property, INamedTypeSymbol entity)
-        => Find(property.GetAttributes(), QuickSqlNoCascade) is not null
-           || Find(entity.GetAttributes(), QuickSqlNoCascade) is not null;
+        => Find(DeclaredAttributes(property), QuickSqlNoCascade) is not null
+           || Find(ClassAttributes(entity), QuickSqlNoCascade) is not null;
 
     static string[]? ForeignKeyOf(IPropertySymbol property)
-        => Find(property.GetAttributes(), DataForeignKey) is { } declared ? Split(Text(declared, 0, "Name")) : null;
+        => Find(DeclaredAttributes(property), DataForeignKey) is { } declared ? Split(Text(declared, 0, "Name")) : null;
 
-    /// <summary>逗号分隔 = 复合外键。空串按"没声明"处理（反射侧同一个答案，于是两侧都会退回约定那一档）。
-    /// netstandard2.0 没有 StringSplitOptions.TrimEntries，所以逐条 Trim——结果与反射侧那份一致。</summary>
+    /// <summary>逗号分隔 = 复合外键。空串按"没声明"处理。
+    /// netstandard2.0 没有 StringSplitOptions.TrimEntries，所以逐条 Trim。</summary>
     static string[]? Split(string? names)
     {
         if (names is null || names.Length == 0)
@@ -556,16 +626,20 @@ static class EntityFactsBuilder
         return members.Length > 0 ? members : null;
     }
 
+    /// <summary>公共且非 init 的写口：生成的读写器按列序直接赋值，导航的生成写口也是一句强转赋值。
+    /// init 由编译器把着不许事后赋值；元数据程序集里的 init 在语法树上没有身影，符号自己带着那一格。</summary>
+    static bool HasPublicWrite(IPropertySymbol property)
+        => property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } && !IsInitOnly(property);
+
     static void IndexesOf(INamedTypeSymbol entity, EntityModel model, BuildOutcome outcome, Location at, bool alreadyFailed)
     {
         if (alreadyFailed)
             return;
 
-        foreach (var index in entity.GetAttributes().Where(a => Name(a) == QuickSqlIndex))
+        foreach (var index in ClassAttributes(entity).Where(a => Name(a) == QuickSqlIndex))
         {
-            // EF 同形：构造参数就是成员名单，没有名字那一格——索引名一律留给运行期按约定给。
-            // 那条约定与反射侧同一句：表名没模板用表名，分表（表名是 {year} 样模板）用类名——
-            // 对拍连错误话术一起管。
+            // EF 同形：构造参数就是成员名单，没有名字那一格——索引名一律留给运行期按约定给
+            // （表名没模板用表名，分表用类名）。下面这句诊断里的名字只是照那条约定拼出来给人看的。
             var members = Texts(index, 0);
             var indexName = (model.TableName.Contains('{') ? entity.Name : model.TableName)
                             + "_" + string.Join("_", members);
@@ -574,7 +648,7 @@ static class EntityFactsBuilder
             {
                 if (!model.Columns.Any(c => c.Member == member))
                 {
-                    // 反射侧是启动期抛 QuickSqlException；编译期同样只能是错，不能默默少一个索引。
+                    // 编译期只能是错，不能默默少一个索引。
                     outcome.Diagnostics.Add(Diagnostic.Create(QuickSqlDiagnostics.IndexMemberUnmapped, at,
                         $"索引 IX_{indexName} 引用了未映射的属性 {member}（可能被 [NotMapped] 排除）"));
 
@@ -592,16 +666,16 @@ static class EntityFactsBuilder
         }
     }
 
-    /// <summary>跳过索引声明抄进模型：类挂在前、列挂按属性次序在后（与反射侧同一份次序）。
+    /// <summary>跳过索引声明抄进模型：类挂在前、列挂按属性次序在后。
     /// 只抄声明：成员 → 列换算、约定名、撞名判定全在运行期那一份实现里。两件事编译期就要红
-    /// （与反射侧同一句话）：类挂没写表达式（那一档没有"缺省成员"可言）与
+    /// （与运行期收尾同一句话）：类挂没写表达式（那一档没有"缺省成员"可言）与
     /// 声明打在没进列清单的属性上（漏映射：导航、[NotMapped] 都算）。</summary>
     static void SkipIndexesOf(INamedTypeSymbol entity, EntityModel model, BuildOutcome outcome, Location at, bool alreadyFailed)
     {
         if (alreadyFailed)
             return;
 
-        foreach (var declared in entity.GetAttributes().Where(a => Name(a) == QuickSqlClickHouseSkipIndex))
+        foreach (var declared in ClassAttributes(entity).Where(a => Name(a) == QuickSqlClickHouseSkipIndex))
             if (Named(declared, "Expression")?.Value is not string { Length: > 0 } expression)
             {
                 outcome.Diagnostics.Add(Diagnostic.Create(QuickSqlDiagnostics.SkipIndexDeclarationInvalid, at,
@@ -613,13 +687,9 @@ static class EntityFactsBuilder
                 AddSkipIndex(declared, model, null, expression);
             }
 
-        foreach (var property in entity.GetMembers().OfType<IPropertySymbol>())
-        foreach (var declared in property.GetAttributes().Where(a => Name(a) == QuickSqlClickHouseSkipIndex))
+        foreach (var property in InheritedProperties(entity))
+        foreach (var declared in DeclaredAttributes(property).Where(a => Name(a) == QuickSqlClickHouseSkipIndex))
         {
-            // G2 的成员枚举带可访问性/静态/索引器三把筛子（列侧同一链），编译期对齐那一半。
-            if (property.DeclaredAccessibility != Accessibility.Public || property.IsStatic || property.IsIndexer)
-                continue;
-
             if (!model.Columns.Any(c => c.Member == property.Name))
             {
                 outcome.Diagnostics.Add(Diagnostic.Create(QuickSqlDiagnostics.SkipIndexDeclarationInvalid, at,
@@ -652,25 +722,20 @@ static class EntityFactsBuilder
     }
 
     /// <summary>超级表声明抄进模型：类特性给 Subtable 模板、属性特性按次序给 TAG 成员名
-    ///（与反射侧同一份次序，TAGS 子句的列序就是它）。只抄声明：成员 → 列换算、占位符校验
-    /// 全在运行期 EntityContractFactory 那一份——TAG 引用了不是列的成员在两条路径上
-    /// 都是收口那句话，编译期不再另立一份诊断（与 SkipIndex 的编译期拦截不同档，记 notes）。</summary>
+    ///（TAGS 子句的列序就是它）。只抄声明：成员 → 列换算、占位符校验全在运行期 EntityContractFactory
+    /// 那一份——TAG 引用了不是列的成员是收口那句话，编译期不再另立一份诊断（与 SkipIndex 的编译期拦截不同档）。</summary>
     static void StableOf(INamedTypeSymbol entity, EntityModel model)
     {
-        var stable = entity.GetAttributes().FirstOrDefault(a => Name(a) == QuickSqlTDengineStable);
+        var stable = ClassAttributes(entity).FirstOrDefault(a => Name(a) == QuickSqlTDengineStable);
 
         if (stable is null)
             return;
 
         var tagMembers = new List<string>();
 
-        foreach (var property in entity.GetMembers().OfType<IPropertySymbol>())
+        foreach (var property in InheritedProperties(entity))
         {
-            // G2 的成员枚举带可访问性/静态/索引器三把筛子（列侧同一链），编译期对齐那一半。
-            if (property.DeclaredAccessibility != Accessibility.Public || property.IsStatic || property.IsIndexer)
-                continue;
-
-            if (property.GetAttributes().Any(a => Name(a) == QuickSqlTDengineTag))
+            if (DeclaredAttributes(property).Any(a => Name(a) == QuickSqlTDengineTag))
                 tagMembers.Add(property.Name);
         }
 
@@ -681,8 +746,7 @@ static class EntityFactsBuilder
         };
     }
 
-    /// <summary>Roslyn 的符号层面查不到 init，只能回到语法树。之所以要单独问一句：
-    /// init-only 属性写不了，G1 的 SetValue 就无从生成，与其生成一个半残的 schema，不如整条实体退回 G2。</summary>
+    /// <summary>源码里写的 init 只在语法树上有身影（符号上那一格由 HasPublicWrite 另问），所以回到语法树问一句。</summary>
     static bool IsInitOnly(IPropertySymbol property)
         => property.DeclaringSyntaxReferences.Any(static reference
             => reference.GetSyntax(default) is PropertyDeclarationSyntax { AccessorList: { } accessors }
@@ -773,13 +837,28 @@ static class EntityFactsBuilder
         return builder.Length == 0 ? null : builder.ToString();
     }
 
-    static BuildOutcome Blocked(BuildOutcome outcome, Location location, string reason)
+    /// <summary>带 [Table] 却不生成。没有反射兜底，所以这是 Error：那颗实体在运行期第一次被解析时
+    /// 必然被拒绝，不如在编译期把原因与出路一起说清。</summary>
+    static BuildOutcome Blocked(BuildOutcome outcome, INamedTypeSymbol entity, Location location, string reason, string fix)
     {
         outcome.Diagnostics.Add(Diagnostic.Create(
-            outcome.AotStrict ? QuickSqlDiagnostics.NotGeneratedStrict : QuickSqlDiagnostics.NotGenerated, location,
-            $"该实体不走 G1（{reason}），运行期由 G2 反射解析兜住（§12.7 的三级路径）。"));
+            QuickSqlDiagnostics.NotGenerated, location,
+            $"实体 {entity.Name} {reason}，生成不了它的映射。QuickSql 的元数据只来自源生成器，没有反射兜底。{fix}。"));
 
         return outcome;
+    }
+
+    /// <summary>实体连同它的每一层外层类型，至少要让同程序集的代码看得见。生成的读写口就住在那个程序集里，
+    /// 而它不是实体的嵌套类型——private、protected、private protected 挡得住它的，同样挡得住这些口。</summary>
+    static bool VisibleToGeneratedCode(INamedTypeSymbol entity)
+    {
+        for (ISymbol? current = entity; current is not null; current = current.ContainingType)
+        {
+            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+                return false;
+        }
+
+        return true;
     }
 
     static string GeneratedName(INamedTypeSymbol entity)
@@ -845,9 +924,8 @@ static class EntityFactsBuilder
     }
 
     /// <summary>[DataSource] 的抄本：只抄集群名那一个字符串，没打注解才是 null。
-    /// 打了注解却交出空值（[DataSource(null)]）要落成 "" 而不是 null：反射侧那种写法交回的是
-    /// DataSourceFacts(null)，两侧撞的是同一句「名字是空的」。在这里咽成 null 就成了
-    /// 「G1 当没声明而照跑、G2 启动期抛」——那正是两侧不一致里最难查的那一种。</summary>
+    /// 打了注解却交出空值（[DataSource(null)]）要落成 "" 而不是 null：空的集群名是运行期收口那句
+    /// 「名字是空的」的来路；在这里咽成 null 就成了"当没声明而照跑、语句发往缺省集群"。</summary>
     static string? SourceOf(IEnumerable<AttributeData> attributes)
     {
         var source = Find(attributes, QuickSqlDataSource);
@@ -891,7 +969,7 @@ static class EntityFactsBuilder
         => attribute?.NamedArguments.FirstOrDefault(kv => kv.Key == name).Value;
 
     /// <summary>先按位置读构造参数，读不到再按名字读命名参数——[Column("x")] 与
-    /// [Column(Name = "x")] 两种写法因此走同一条判定，与反射侧读到的属性值一致。</summary>
+    /// [Column(Name = "x")] 两种写法因此走同一条判定。</summary>
     static string? Text(AttributeData? attribute, int position, string name)
         => Argument(attribute, position)?.Value as string ?? Named(attribute, name)?.Value as string;
 

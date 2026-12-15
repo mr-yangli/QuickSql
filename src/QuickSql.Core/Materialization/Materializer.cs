@@ -269,7 +269,7 @@ public static class Materializer
     /// 每个 Include 的列紧随其后（IncludeNode.ColumnOffset）。启动期一次性构建物化计划
     /// （读委托、列偏移、导航属性设置器），之后每行只走已编译路径。</summary>
     [RequiresUnreferencedCode("Include 物化按运行期 Type 解析导航属性并反射设置。")]
-    [RequiresDynamicCode("Include 物化路径走 G2 兜底注册表。")]
+    [RequiresDynamicCode("Include 物化的导航写口在无生成委托时退回 MemberAccessors 的编译委托。")]
     public static Func<DbDataReader, T> CreateWithIncludes<T>(QueryModel model, IEntitySchemaRegistry registry)
     {
         var entity = model.Plan as EntityProjection
@@ -297,7 +297,7 @@ public static class Materializer
     }
 
     [RequiresUnreferencedCode("Include 物化按运行期 Type 解析导航属性并反射设置。")]
-    [RequiresDynamicCode("Include 物化路径走 G2 兜底注册表。")]
+    [RequiresDynamicCode("Include 物化的导航写口在无生成委托时退回 MemberAccessors 的编译委托。")]
     static IncludePlan[] BuildIncludePlans(
         IReadOnlyList<IncludeNode> includes, IEntitySchemaRegistry registry, Type parentClrType)
     {

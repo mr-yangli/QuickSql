@@ -844,7 +844,7 @@ public sealed class SplitTableTests
     /// 判据要证明的是"表名那一格决定抛不抛"，别的差异都不许进来。</summary>
     [Table("BAD_T_PLAIN")]
     [SplitTable(SplitKind.Month, nameof(At))]
-    sealed class PlainName
+    internal sealed class PlainName
     {
         public Guid Id { get; set; }
 
@@ -853,7 +853,7 @@ public sealed class SplitTableTests
 
     [Table("BAD_T_{year}")]
     [SplitTable(SplitKind.Month, nameof(At))]
-    sealed class YearOnlyTemplate
+    internal sealed class YearOnlyTemplate
     {
         public Guid Id { get; set; }
 
@@ -862,7 +862,7 @@ public sealed class SplitTableTests
 
     [Table("BAD_T_{year}{month}{day}")]
     [SplitTable(SplitKind.Month, nameof(At))]
-    sealed class TooManyTokens
+    internal sealed class TooManyTokens
     {
         public Guid Id { get; set; }
 
@@ -871,7 +871,7 @@ public sealed class SplitTableTests
 
     [Table("BAD_T_{year}{year}")]
     [SplitTable(SplitKind.Month, nameof(At))]
-    sealed class RepeatedToken
+    internal sealed class RepeatedToken
     {
         public Guid Id { get; set; }
 
@@ -882,7 +882,7 @@ public sealed class SplitTableTests
     /// 一颗只有 <c>{hour}</c> 的模板在第一问就红了，那句"认不出的占位符"永远轮不到说。</summary>
     [Table("BAD_T_{year}{month}{hour}")]
     [SplitTable(SplitKind.Month, nameof(At))]
-    sealed class UnknownToken
+    internal sealed class UnknownToken
     {
         public Guid Id { get; set; }
 
@@ -891,7 +891,7 @@ public sealed class SplitTableTests
 
     [Table("BAD_T_{shard}")]
     [SplitTable(SplitKind.Month, nameof(At))]
-    sealed class ShardTokenOnTime
+    internal sealed class ShardTokenOnTime
     {
         public Guid Id { get; set; }
 
@@ -900,7 +900,7 @@ public sealed class SplitTableTests
 
     [Table("BAD_T_HASH_PLAIN")]
     [SplitTable(SplitKind.Hash, nameof(At), Buckets = 4)]
-    sealed class HashWithPlainName
+    internal sealed class HashWithPlainName
     {
         public Guid Id { get; set; }
 
@@ -909,7 +909,7 @@ public sealed class SplitTableTests
 
     [Table("BAD_T_{year}{month}")]
     [SplitTable(SplitKind.Hash, nameof(At), Buckets = 4)]
-    sealed class TimeTokensOnHash
+    internal sealed class TimeTokensOnHash
     {
         public Guid Id { get; set; }
 
@@ -918,7 +918,7 @@ public sealed class SplitTableTests
 
     [Table("BAD_IGNORED_{year}{month}")]
     [SplitTable(SplitKind.Month, nameof(Ghost))]
-    sealed class IgnoredSplitKey
+    internal sealed class IgnoredSplitKey
     {
         public Guid Id { get; set; }
 
@@ -930,7 +930,7 @@ public sealed class SplitTableTests
 
     [Table("BAD_IDENTITY_{year}{month}")]
     [SplitTable(SplitKind.Month, nameof(At))]
-    sealed class IdentitySplitKey
+    internal sealed class IdentitySplitKey
     {
         /// <summary>约定命中 <c>Id</c> ⇒ 主键 + 自增（整型才自动自增，§10.2 的约定层）—— 正是要拒的那一形。</summary>
         public int Id { get; set; }
@@ -940,7 +940,7 @@ public sealed class SplitTableTests
 
     [Table("BAD_ONE_BUCKET_{shard}")]
     [SplitTable(SplitKind.Hash, nameof(At), Buckets = 1)]
-    sealed class OneBucketSplit
+    internal sealed class OneBucketSplit
     {
         public Guid Id { get; set; }
 
@@ -951,7 +951,7 @@ public sealed class SplitTableTests
     /// <see cref="ShardLog.OccurredAt"/> 是 <c>DateTime</c>，装箱后永远不为 null，拿不到这一句。</summary>
     [Table("BAD_NULL_{year}{month}")]
     [SplitTable(SplitKind.Month, nameof(At))]
-    sealed class NullableSplitKey
+    internal sealed class NullableSplitKey
     {
         public Guid Id { get; set; }
 

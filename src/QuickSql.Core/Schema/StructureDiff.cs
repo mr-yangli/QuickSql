@@ -216,7 +216,7 @@ public static class StructureDiff
         if (!expected.NullableInStore && !expected.ValueFromStore && expected.DefaultValue is null)
         {
             refused.Add($"列 {expected.ColumnName} 在库里没有，而契约要它 NOT NULL：库里已有的行没有值可填。" +
-                        "出路两选一：给这一列配默认值（Fluent HasDefaultValue / [DefaultValue]，发 ADD COLUMN … DEFAULT … NOT NULL），" +
+                        "出路两选一：给这一列配默认值（[DefaultValue]，发 ADD COLUMN … DEFAULT … NOT NULL），" +
                         "或先按可空建、回填那一列，再把 NOT NULL 交给人");
             return;
         }

@@ -412,7 +412,7 @@ public sealed class SoftDeleteTests
     /// 置位列<em>长得像</em>那一列而它是自增列（<c>IsIdentity = Yes</c> 是显式声明，绕开"整型主键才自增"那条约定）。
     /// 这一张只在软删这一档用，别的册都不碰它。</summary>
     [Table("QuickSqlIdentityFlag")]
-    sealed class IdentityFlag
+    internal sealed class IdentityFlag
     {
         public int Id { get; set; }
 

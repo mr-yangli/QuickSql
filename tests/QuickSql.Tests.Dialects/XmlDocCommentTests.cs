@@ -13,11 +13,10 @@ namespace QuickSql.Tests.Dialects;
 
 /// <summary>G1 侧那颗 <c>QuickSqlXmlDocComments</c> 开关（把 C# 文档注释当备注的最后一条兜底）。
 ///
-/// <para><b>为什么默认关、为什么这一档只长在 G1 上</b>：<c>/// &lt;summary&gt;</c> 只有编译器看得见，
-/// 反射侧（G2）没有这份来源。同一张实体在两条启动路径上给出两个备注，正是 §13.11 逐字段相等要拦的那种分叉
-/// （它比的是 <c>comment=</c> 那一格），所以这一档默认关、由消费方在自己的项目里点名，而 <c>src</c> 与
-/// <c>tests</c> 两侧都不点——本文件的每一条都由 <see cref="CompileTimeProbe"/> 在内存里造一颗开了开关的
-/// 编译单元来量，真实构建一次都不受影响。</para>
+/// <para><b>为什么默认关</b>：<c>/// &lt;summary&gt;</c> 只有编译器看得见。它会把开发期注释搬进库的备注
+/// （列级同步照着它改 COMMENT），误开的代价比误关大，所以这一档默认关、由消费方在自己的项目里点名，
+/// 而 <c>src</c> 与 <c>tests</c> 两侧都不点——本文件的每一条都由 <see cref="CompileTimeProbe"/> 在内存里
+/// 造一颗开了开关的编译单元来量，真实构建一次都不受影响。</para>
 ///
 /// <para><b>断言读的是产出的文本</b>，不是产物的运行时值：G1 那份事实要经 <c>GeneratedEntitySchemaRegistry</c>
 /// 才成为契约，而内存里生成的代码没有编译进本进程，读不到实例。产出的 <c>Comment = "…"</c> 那一行就是
@@ -29,9 +28,8 @@ public sealed class XmlDocCommentTests
     static readonly IDbProvider Provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
 
     static IEntitySchemaRegistry Generated()
-        => new GeneratedEntitySchemaRegistry(Provider, QuickSqlGeneratedMetadata.TryGet);
+        => new GeneratedEntitySchemaRegistry(Provider);
 
-    static IEntitySchemaRegistry Reflected() => new EntitySchemaRegistry(new ContractResolver(Provider, null));
 
     const string Facts = "QuickSqlGeneratedDocOrder.g.cs";
 
@@ -168,21 +166,7 @@ public sealed class XmlDocCommentTests
     public void A_literal_true_opens_it_whatever_the_case(string value)
         => Assert.Contains("Comment = \"客户名\",", CompileTimeProbe.Probe(DocOrderSource, value).Text(Facts));
 
-    // ---------- G2 侧没有这份来源 ----------
 
-    [Fact]
-    public void The_reflection_path_has_no_such_source_and_the_project_is_quiet_about_it()
-    {
-        // 本项目没挂源生成器，DocShadow 只由反射侧解析：开着开关的那个项目里，退回 G2 的那张实体
-        // 就是这样拿不到备注的。这一格分叉 §13.11 看得见（comment= 那一行），所以开关默认关。
-        var contract = Reflected().Contract<DocShadow>();
-
-        Assert.Null(contract.Table.Comment);
-        Assert.Null(contract.Columns.Single(c => c.MemberName == "Id").Comment);
-
-        // 生成器注册表那份也一样：没生成过这一型就整个退回 G2，而不是半格有备注。
-        Assert.Equal(MetadataLayer.Convention, Generated().Contract<DocShadow>().Columns[0].Origin.Layer);
-    }
 
     static int Count(string text, string needle)
     {
@@ -270,11 +254,3 @@ public sealed class XmlDocCommentTests
         """;
 }
 
-/// <summary>反射侧的那个负样本：本项目没挂源生成器，所以它只由 <c>ContractResolver</c> 解析，
-/// 而那一侧没有"源码注释"这条来源。</summary>
-[Table("QuickSqlDocShadow")]
-public class DocShadow
-{
-    /// <summary>反射侧读不到的属性摘要</summary>
-    public int Id { get; set; }
-}

@@ -27,34 +27,34 @@ public sealed class SchemaSyncFailureTests
     const string Boom = "SYNC_BOOM";
 
     [Table("SYNC_OK")]
-    sealed class OkEntity
+    internal sealed class OkEntity
     {
         public int Id { get; set; }
         public string? Name { get; set; }
     }
 
     [Table(Boom)]
-    sealed class BoomEntity
+    internal sealed class BoomEntity
     {
         public int Id { get; set; }
         public string? Name { get; set; }
     }
 
     [Table("SYNC_CANCEL")]
-    sealed class CancelEntity
+    internal sealed class CancelEntity
     {
         public int Id { get; set; }
         public string? Name { get; set; }
     }
 
     // 截断那一格要 6 句已生效（上限 5），一句失败的 —— 七张一样的表，只有一颗列就够。
-    [Table("CAP_1")] sealed class Cap1 { public int Id { get; set; } }
-    [Table("CAP_2")] sealed class Cap2 { public int Id { get; set; } }
-    [Table("CAP_3")] sealed class Cap3 { public int Id { get; set; } }
-    [Table("CAP_4")] sealed class Cap4 { public int Id { get; set; } }
-    [Table("CAP_5")] sealed class Cap5 { public int Id { get; set; } }
-    [Table("CAP_6")] sealed class Cap6 { public int Id { get; set; } }
-    [Table("CAP_7")] sealed class Cap7 { public int Id { get; set; } }
+    [Table("CAP_1")] internal sealed class Cap1 { public int Id { get; set; } }
+    [Table("CAP_2")] internal sealed class Cap2 { public int Id { get; set; } }
+    [Table("CAP_3")] internal sealed class Cap3 { public int Id { get; set; } }
+    [Table("CAP_4")] internal sealed class Cap4 { public int Id { get; set; } }
+    [Table("CAP_5")] internal sealed class Cap5 { public int Id { get; set; } }
+    [Table("CAP_6")] internal sealed class Cap6 { public int Id { get; set; } }
+    [Table("CAP_7")] internal sealed class Cap7 { public int Id { get; set; } }
 
     static readonly Type[] Capped = [typeof(Cap1), typeof(Cap2), typeof(Cap3), typeof(Cap4), typeof(Cap5), typeof(Cap6), typeof(Cap7)];
 

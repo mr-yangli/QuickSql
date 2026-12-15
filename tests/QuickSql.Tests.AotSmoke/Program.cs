@@ -1,14 +1,15 @@
 // Native AOT 真发布冒烟闸（§12.7 的实弹验证）：分析器闸量「静态干不干净」，这颗量「AOT 产物里跑不跑得动」。
-// 路径口径：G1-only 注册表（零反射元数据）+ 显式 SqliteFactory（不走 DriverRegistry 反射装载），
-// 在 scratch SQLite 文件上跑 CRUD / Where（闭包解释档）/ 引用 Include（G1 生成写口）/ IncludeMany（G1 生成集合委托）/ 非生成实体拒绝。
-// IncludeMany 的集合缝合走 G1 生成的集合委托（造表/追加/写回都是强类型 lambda，零 MakeGeneric/零表达式树/零
+// 路径口径：默认入口 + 显式 SqliteFactory（不走 DriverRegistry 反射装载）——实体事实由源生成器产出，
+// 经模块初始化器自登记进进程级登记表，在 scratch SQLite 文件上跑 CRUD / Where（闭包解释档）/
+// 引用 Include（生成写口）/ IncludeMany（生成集合委托）/ 非生成实体拒绝。
+// 模块初始化器在 Native AOT 下的行为与 JIT 档一致，但只有真的发布一次才算量过：这一颗就是那次发布。
+// IncludeMany 的集合缝合走生成的集合委托（造表/追加/写回都是强类型 lambda，零 MakeGeneric/零表达式树/零
 // Expression.New(List<T> ctor)），在本闸里是断言：List<T> 公共写口这一档 AOT 全裁剪下也跑得动（字面 new 裁剪看得见）。
 // protected set / 只读 / 数组等其余形状仍退回 MemberAccessors（反射边界），不在本闸靶子形状里，生成器保守不镜像。
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using QuickSql;
-using QuickSql.Generated;
 using QuickSql.Providers;
 using QuickSql.Query;
 using QuickSql.Schema;
@@ -28,17 +29,16 @@ try
     if (!ProviderRegistry.TryCreate(DbKind.Sqlite, SqliteFactory.Instance, out var provider))
         throw new InvalidOperationException("Sqlite provider 未在 ProviderRegistry 登记（生成器未挂或 provider 未引用）。");
 
+    // 默认入口：不递取数口——各程序集的模块初始化器已经把事实册登记进 GeneratedEntityRegistry。
     var orm = new QuickSqlOrm(new QuickSqlOrmOptions
     {
         Provider = provider,
         ConnectionString = $"Data Source={dbPath}",
         SchemaSync = SchemaSyncPolicy.Execute,
         ForceSchemaSync = true,
-    }, new G1OnlyEntitySchemaRegistry(provider, QuickSqlGeneratedMetadata.TryGet));
+    });
 
-    // 注册表惰性：先碰一下每个实体，SyncStructure 才枚举得到（与 samples 同一纪律）。
-    _ = orm.Select<SmokeCustomer>();
-    _ = orm.Select<SmokeOrder>();
+    // 一张表都还没摸过：这一趟走"全部生成实体"那条回退，正好在 AOT 产物里量一次清单自登记。
     await orm.SyncStructureAsync();
 
     // ── 插入（自增键回填）──────────────────────────────────────────────
@@ -69,7 +69,7 @@ try
     var byGuid = await orm.Select<SmokeOrder>().Where(o => o.RowGuid == orderGuid).ToListAsync();
     Check(byGuid.Count == 1 && byGuid[0].Id == order.Id, "Where Guid 相等（op_Equality）命中");
 
-    // ── 引用 Include（G1 生成 NavigationWriter 缝回）───────────────────
+    // ── 引用 Include（生成 NavigationWriter 缝回）───────────────────
     var included = await orm.Select<SmokeOrder>().Include(o => o.Customer!).Where(o => o.Id == order.Id).ToListAsync();
     Check(included.Count == 1 && included[0].Customer?.Name == "alice", "Include 引用导航缝回（生成写口）");
 
@@ -83,13 +83,13 @@ try
     var deleted = await orm.Delete<SmokeOrder>().Where(o => o.Id == order.Id).ExecuteAffrowsAsync();
     Check(deleted == 1, "Delete 链影响 1 行");
 
-    // ── G1-only 的静态保证：非生成实体当场拒 ───────────────────────────
+    // ── 没有反射兜底：非生成实体当场拒 ──────────────────────────────
     var refused = false;
     try { _ = orm.Select<SmokeBare>(); }
     catch (NotSupportedException) { refused = true; }
-    Check(refused, "非生成实体被 G1-only 注册表拒绝（NotSupportedException）");
+    Check(refused, "非生成实体被注册表拒绝（NotSupportedException）");
 
-    // ── IncludeMany 集合缝合（G1 生成集合委托：造表/追加/写回，AOT 全裁剪下断言）──────────
+    // ── IncludeMany 集合缝合（生成集合委托：造表/追加/写回，AOT 全裁剪下断言）──────────
     var extra = new SmokeOrder { CustomerId = customer.Id, Amount = 7m };
     await orm.Insert(extra).ExecuteIdentityAsync();
 
@@ -131,7 +131,7 @@ public class SmokeOrder
     public SmokeCustomer? Customer { get; set; }
 }
 
-/// <summary>没有 [Table]：永远不在 G1 事实册里，G1-only 必须当场拒。</summary>
+/// <summary>没有 [Table]：生成器看不见它，注册表必须当场拒。</summary>
 public class SmokeBare
 {
     public int Id { get; set; }

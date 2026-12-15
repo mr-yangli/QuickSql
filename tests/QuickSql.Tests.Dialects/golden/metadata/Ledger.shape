@@ -1,0 +1,10 @@
+table = -.QuickSqlLedger comment=-
+split = -
+source = -
+stable = -
+primary = Book,Line
+nav = (0)
+coll = (1)
+[0] Book clr=Int32 col=Book len=Char:-/-B unicode=True null=False spoken=True key=True identity=True conc=False prec=-/- store=INT comment=- origin=Convention: QuickSqlLedger.Book ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列; 自增 ← 约定：整型主键
+[1] Line clr=Int32 col=Line len=Char:-/-B unicode=True null=False spoken=True key=True identity=True conc=False prec=-/- store=INT comment=- origin=Convention: QuickSqlLedger.Line ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列; 自增 ← 约定：整型主键
+coll Notes → QuickSql.TestInfra.LedgerNote fk=(LedgerRef) cascade=True origin=DataAccessAnnotation: [ForeignKey("LedgerRef")]

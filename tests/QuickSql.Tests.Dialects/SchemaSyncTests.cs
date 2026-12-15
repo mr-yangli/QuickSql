@@ -12,7 +12,7 @@ namespace QuickSql.Tests.Dialects;
 public sealed class SchemaSyncTests
 {
     [Table("SYNC_TEST")]
-    sealed class SyncEntity
+    internal sealed class SyncEntity
     {
         public int Id { get; set; }
         public string? Name { get; set; }

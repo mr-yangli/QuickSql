@@ -20,15 +20,15 @@ namespace QuickSql.Tests.Dialects;
 /// <para>靶子分两层：<see cref="Customer"/>/<see cref="Project"/> 是 Common 里的真模型（int 自增键 /
 /// 客户端 <c>Guid</c> 键两种形态），<see cref="LongKey"/> 是本文件自建的 <c>long</c> 自增键
 /// （号要装得回自己那一列；它与 <c>int</c> 外键那一对"装箱后不相等"的型差在集成层真跑）。
-/// 注册表一律走 G2 反射那一份：本文件没有源生成器，而这一格问的是跟踪器的行为，不是两侧元数据是否同源
-/// （对拍归 §13.11 与 <c>MetadataEquivalenceTests</c>）。</para></summary>
+/// 注册表就是默认那一颗生成登记表：<see cref="LongKey"/> 在本项目里带着 [Table]，编译期就生成了契约。
+/// 这一格问的是跟踪器的行为，契约长什么样只是它的输入。</para></summary>
 public sealed class TempKeyTests
 {
     static readonly IDbProvider Provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
 
-    static IEntitySchemaRegistry Reflected() => new EntitySchemaRegistry(new ContractResolver(Provider, null));
+    static IEntitySchemaRegistry Registry() => new GeneratedEntitySchemaRegistry(Provider);
 
-    static QuickSqlOrm Offline() => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = "offline://no-driver" }, Reflected());
+    static QuickSqlOrm Offline() => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = "offline://no-driver" }, Registry());
 
     static DbContext Session() => new(Offline());
 

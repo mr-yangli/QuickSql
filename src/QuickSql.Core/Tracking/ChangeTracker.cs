@@ -11,7 +11,7 @@ namespace QuickSql.Tracking;
 /// 逐实体的账由那颗闸单一在飞保证独占。</summary>
 sealed class ChangeTracker(QuickSqlOrm orm, Schema.IEntitySchemaRegistry? schemas = null) : DbChangeTracker
 {
-    /// <summary>会话级模型覆写（DbContext.OnModelCreating）给的注册表，null = 没覆写。
+    /// <summary>会话级注册表覆写（外部传入的实现/替身），null = 没覆写。
     /// For 造 EntityTracker 时递下去，跟踪侧的契约与读写委托改问这一份。</summary>
     internal Schema.IEntitySchemaRegistry? Schemas => schemas;
 

@@ -10,7 +10,7 @@
 | --- | --- |
 | `QuickSql.Core` | 组装根（`QuickSqlOrm`/`DbContext`）、查询与写入链、事务、驱动加载。装 provider 会传递引入它，显式写出只为三颗包版本口径一眼可见 |
 | `QuickSql.Providers.<库种>` | 方言、类型映射、键策略、DDL 发射。**只装你真要连的那家**；要连几家装几颗，互不妨碍 |
-| `QuickSql.Generators` | 源生成器：编译期生成实体契约（零反射物化）与 provider 登记。**不装则 `Create` 当场抛**，实体退回反射解析 |
+| `QuickSql.Generators` | 源生成器：编译期生成实体契约（零反射物化）与 provider 登记。**不装则 `Create` 当场抛**；元数据只来自源生成器，没有反射兜底 |
 | 数据库驱动 | 各家的 ADO.NET 驱动，**provider 不自带**，应用侧显式装（见第 3 节） |
 
 ```xml
@@ -66,12 +66,14 @@ var orm = new QuickSqlOrm(new QuickSqlOrmOptions
 });
 ```
 
-这条路径构造期零反射。更进一步的干净口是把生成器产出的实体注册表交给构造器（`Select<T>()` 等入口不再带反射税标注）：
+这条路径构造期零反射。生成器产出的实体注册表默认不必手递：各产出程序集的模块初始化器会把生成事实自登记进进程级 `GeneratedEntityRegistry`；需要显式指定 lookup（测试替身、手工接线）时才交给构造器（`Select<T>()` 等入口不再带反射税标注）：
 
 ```csharp
 var schemas = new GeneratedEntitySchemaRegistry(provider, QuickSql.Generated.QuickSqlGeneratedMetadata.TryGet);
 var orm = new QuickSqlOrm(options, schemas);
 ```
+
+上例的 `lookup` 现在可省略、默认走进程级自登记；`GeneratedEntitySchemaRegistry` 是唯一注册表，未命中抛 `NotSupportedException`，没有反射兜底。
 
 ### 形态三：依赖注入（ASP.NET Core）
 
@@ -144,13 +146,14 @@ QuickSql 包**不引用任何 ADO.NET 驱动**，驱动由应用侧提供，解�
 | `Replicas` | `[]` | `main` 的从库串清单，按声明顺序轮询（读写分离见 [12 篇](12-split-tables-and-sharding.md)） |
 | `Clusters` | `[]` | `main` 之外的具名集群，`new ClusterConfig("report", 主库串, 从库串[])` |
 | `Aop` | `new()` | AOP 钩子容器（见 [11 篇](11-filters-behaviors-aop.md)） |
-| `Model` | `null` | Fluent 映射配置（见 [02 篇](02-entity-mapping.md)） |
 | `CommandTimeoutSeconds` | `30` | 透传给每条命令 |
 | `PagingOrdering` | `Throw` | `Skip/Take` 无 `OrderBy` 时：`Throw` / `AutoOrderPrimaryKey`（自动补主键序）/ `Allow` |
 | `SchemaSync` | `Disabled` | 结构同步策略：`Disabled` / `Execute` / `Script`（见 [13 篇](13-schema-sync.md)） |
 | `ForceSchemaSync` | `false` | 非 Development 环境放行 DDL 的额外开关 |
 | `SchemaSyncColumns` | `true` | 已有表要不要逐列比形状（补列/改列/备注/索引） |
 | `SchemaSyncDropIndexes` | `false` | 库里多出的索引要不要 DROP（删索引有拖慢查询风险，显式开） |
+
+原 `Model` 选项已移除：Fluent 配置 API 整条线删除，映射请用 `[Table]` / `[Column]` / `[QuickColumn]` 等注解（见 [02 篇](02-entity-mapping.md)）。
 
 `orm` 上可读的属性：`Options`、`Provider`、`Schemas`（实体注册表）、`Aop`、`Compiler`、`Ado`（原生 SQL 口）、`Sources`（集群清单）、`PagingOrdering`、`Filters`（全局过滤器）、`Behaviors`（软删等行为注册）。
 

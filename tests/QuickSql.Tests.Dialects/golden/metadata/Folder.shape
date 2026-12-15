@@ -1,0 +1,9 @@
+table = -.QuickSqlFolder comment=-
+split = -
+source = -
+stable = -
+primary = Id
+nav = (0)
+coll = (1)
+[0] Id clr=Int32 col=Id len=Char:-/-B unicode=True null=False spoken=True key=True identity=True conc=False prec=-/- store=INT comment=- origin=Convention: Id 命中 Id/{Entity}Id 形态
+coll Papers → QuickSql.TestInfra.Paper fk=() cascade=True origin=Convention: 集合导航：Papers ⇒ Paper

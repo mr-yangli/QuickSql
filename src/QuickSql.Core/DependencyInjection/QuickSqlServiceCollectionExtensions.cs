@@ -2,8 +2,6 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using QuickSql.DriverLoading;
 using QuickSql.Execution;
-using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Query;
 using QuickSql.Schema;
@@ -30,10 +28,7 @@ public sealed class QuickSqlOrmBuilder
     /// 要让一座集群按请求换串，请为那一座另建一颗 orm，而不是在这一格里塞工厂。</summary>
     public IReadOnlyList<ClusterConfig> Clusters { get; set; } = [];
 
-    /// <summary>Fluent 模型配置（优先级最高的那一层）。null 表示只用 DataAnnotations 与约定。</summary>
-    public ModelConfiguration? Model { get; set; }
-
-    /// <summary>字符串列没声明宽度时的缺省宽度（与 <see cref="QuickSqlOrmOptions.DefaultStringLength"/> 同一颗）。
+    /// <summary>字符串列没声明宽度时的默认宽度（与 <see cref="QuickSqlOrmOptions.DefaultStringLength"/> 同一颗）。
     /// 注册表是 Singleton，所以这一格必须在注册时定好、之后不随请求变。</summary>
     public int? DefaultStringLength { get; set; }
 
@@ -72,7 +67,6 @@ public sealed class QuickSqlOrmBuilder
         ConnectionString = connectionString,
         Replicas = Replicas,
         Clusters = Clusters,
-        Model = Model,
         DefaultStringLength = DefaultStringLength,
         CommandTimeoutSeconds = CommandTimeoutSeconds,
         PagingOrdering = PagingOrdering,
@@ -83,13 +77,14 @@ public sealed class QuickSqlOrmBuilder
     };
 }
 
-/// <summary>DI 注册入口。</summary>
+/// <summary>DI 注册入口。四个重载按「连接串是常量还是按请求解析」与「驱动工厂是显式给还是按内建表解析」两两组合。
+/// 实体元数据一律来自进程级的生成事实登记表（各程序集的模块初始化器自登记），所以注册路径上唯一的反射
+/// 是「按内建表解析驱动工厂」那一步；显式给工厂的两个重载零反射、零动态代码。</summary>
 public static class QuickSqlServiceCollectionExtensions
 {
-    /// <summary>静态连接串的注册口。默认 Scoped；重对象（IEntitySchemaRegistry、IDbProvider）走 Singleton。
-    /// 驱动工厂由 DriverRegistry 按 BuiltinDrivers 内建表现场解析。</summary>
-    [RequiresUnreferencedCode("QuickSqlOrm 的 G2 兜底构造器按 Type 反射解析实体与注解。")]
-    [RequiresDynamicCode("QuickSqlOrm 的 G2 兜底构造器编译读写委托。")]
+    /// <summary>静态连接串、驱动由内建表解析。默认 Scoped；重对象（IEntitySchemaRegistry、IDbProvider）走 Singleton。
+    /// 这一条路上的反射只有 DriverRegistry 装载驱动那一步；trim/AOT 宿主请用带 driverFactory 的重载。</summary>
+    [RequiresUnreferencedCode("驱动工厂由 DriverRegistry 按内建表反射解析（读驱动包的 Instance 静态字段）；要零反射的注册路径请用带 driverFactory 的重载。")]
     public static IServiceCollection AddQuickSqlOrm(
         this IServiceCollection services,
         DbKind kind,
@@ -99,13 +94,12 @@ public static class QuickSqlServiceCollectionExtensions
         var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionString = connectionString };
         configure?.Invoke(builder);
 
-        return RegisterCore(services, builder);
+        return RegisterCommon(services, builder, sp => ResolveFactory(builder.Kind));
     }
 
-    /// <summary>连接串按请求解析的注册口（多租户每库一串）。connectionStringFactory 在每个 Scoped 解析时
-    /// 执行一次，可以从 IServiceProvider 取当前租户上下文决定走哪条串。</summary>
-    [RequiresUnreferencedCode("QuickSqlOrm 的 G2 兜底构造器按 Type 反射解析实体与注解。")]
-    [RequiresDynamicCode("QuickSqlOrm 的 G2 兜底构造器编译读写委托。")]
+    /// <summary>连接串按请求解析（多租户每库一串），驱动由内建表解析。connectionStringFactory 在每个 Scoped
+    /// 解析时执行一次，可以从 IServiceProvider 取当前租户上下文决定走哪条串。反射口径与上一颗相同。</summary>
+    [RequiresUnreferencedCode("驱动工厂由 DriverRegistry 按内建表反射解析（读驱动包的 Instance 静态字段）；要零反射的注册路径请用带 driverFactory 的重载。")]
     public static IServiceCollection AddQuickSqlOrm(
         this IServiceCollection services,
         DbKind kind,
@@ -117,12 +111,11 @@ public static class QuickSqlServiceCollectionExtensions
         var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionStringFactory = connectionStringFactory };
         configure?.Invoke(builder);
 
-        return RegisterCore(services, builder);
+        return RegisterCommon(services, builder, sp => ResolveFactory(builder.Kind));
     }
 
-    /// <summary>已知工厂的注册口。跳过内建表解析，适合宿主自己引用了驱动包的场景。</summary>
-    [RequiresUnreferencedCode("QuickSqlOrm 的 G2 兜底构造器按 Type 反射解析实体与注解。")]
-    [RequiresDynamicCode("QuickSqlOrm 的 G2 兜底构造器编译读写委托。")]
+    /// <summary>静态连接串 + 已知工厂。跳过内建表解析，整条注册路径零反射、零动态代码（trim/AOT 用这一颗）：
+    /// provider 由生成器在编译期登记的表构造，实体元数据来自生成事实。</summary>
     public static IServiceCollection AddQuickSqlOrm(
         this IServiceCollection services,
         DbKind kind,
@@ -130,15 +123,15 @@ public static class QuickSqlServiceCollectionExtensions
         DbProviderFactory driverFactory,
         Action<QuickSqlOrmBuilder>? configure = null)
     {
+        ArgumentNullException.ThrowIfNull(driverFactory);
+
         var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionString = connectionString, DriverFactory = driverFactory };
         configure?.Invoke(builder);
 
-        return RegisterCore(services, builder);
+        return RegisterCommon(services, builder, sp => driverFactory);
     }
 
-    /// <summary>已知工厂 + 连接串按请求解析。多租户每库一串 + 宿主自持驱动的组合。</summary>
-    [RequiresUnreferencedCode("QuickSqlOrm 的 G2 兜底构造器按 Type 反射解析实体与注解。")]
-    [RequiresDynamicCode("QuickSqlOrm 的 G2 兜底构造器编译读写委托。")]
+    /// <summary>已知工厂 + 连接串按请求解析（多租户每库一串 + 宿主自持驱动）。零反射，口径与上一颗相同。</summary>
     public static IServiceCollection AddQuickSqlOrm(
         this IServiceCollection services,
         DbKind kind,
@@ -147,94 +140,21 @@ public static class QuickSqlServiceCollectionExtensions
         Action<QuickSqlOrmBuilder>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(connectionStringFactory);
+        ArgumentNullException.ThrowIfNull(driverFactory);
 
         var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionStringFactory = connectionStringFactory, DriverFactory = driverFactory };
         configure?.Invoke(builder);
 
-        return RegisterCore(services, builder);
+        return RegisterCommon(services, builder, sp => driverFactory);
     }
 
-    /// <summary>AOT-safe 注册口（静态连接串）：元数据走 G1-only 注册表——只认源生成器编译期产出的实体事实，
-    /// 未生成或被 Fluent 配置过的实体在第一次解析时抛 NotSupportedException，没有反射兜底，所以整条注册路径
-    /// 不带 RUC/RDC。驱动工厂必须显式给（宿主自己引用驱动包，如 SqliteFactory.Instance）：内建表解析
-    /// （DriverRegistry）按程序集名反射装载驱动，那一步是 AOT 档禁掉的形态。
-    /// lookup 递生成器产出的 QuickSql.Generated.QuickSqlGeneratedMetadata.TryGet。
-    /// 前提与射程见 G1OnlyEntitySchemaRegistry：实体全部走 G1、校验只开 ContractOnly/Off；
-    /// DTO 投影与 Include 的反射档不在这一档的射程内（标注在各自的算子口）。</summary>
-    public static IServiceCollection AddQuickSqlOrmAotSafe(
-        this IServiceCollection services,
-        DbKind kind,
-        string connectionString,
-        DbProviderFactory driverFactory,
-        GeneratedEntityLookup lookup,
-        Action<QuickSqlOrmBuilder>? configure = null)
-    {
-        ArgumentNullException.ThrowIfNull(driverFactory);
-        ArgumentNullException.ThrowIfNull(lookup);
-
-        var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionString = connectionString, DriverFactory = driverFactory };
-        configure?.Invoke(builder);
-
-        return RegisterAotSafeCore(services, builder, lookup);
-    }
-
-    /// <summary>AOT-safe 注册口（连接串按请求解析，多租户每库一串）。其余口径与静态串那一颗相同：
-    /// 驱动工厂显式给、元数据走 G1-only、未生成实体当场抛。</summary>
-    public static IServiceCollection AddQuickSqlOrmAotSafe(
-        this IServiceCollection services,
-        DbKind kind,
-        Func<IServiceProvider, string> connectionStringFactory,
-        DbProviderFactory driverFactory,
-        GeneratedEntityLookup lookup,
-        Action<QuickSqlOrmBuilder>? configure = null)
-    {
-        ArgumentNullException.ThrowIfNull(connectionStringFactory);
-        ArgumentNullException.ThrowIfNull(driverFactory);
-        ArgumentNullException.ThrowIfNull(lookup);
-
-        var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionStringFactory = connectionStringFactory, DriverFactory = driverFactory };
-        configure?.Invoke(builder);
-
-        return RegisterAotSafeCore(services, builder, lookup);
-    }
-
-    [RequiresUnreferencedCode("注册路径含 G2 兜底构造器与 DriverRegistry 反射。")]
-    [RequiresDynamicCode("注册路径含 G2 兜底构造器。")]
-    static IServiceCollection RegisterCore(IServiceCollection services, QuickSqlOrmBuilder builder)
-        => RegisterCommon(services, builder,
-            sp =>
-            {
-                var factory = builder.DriverFactory ?? ResolveFactory(builder.Kind);
-                if (!ProviderRegistry.TryCreate(builder.Kind, factory, out var provider))
-                    throw new InvalidOperationException(
-                        $"DbKind.{builder.Kind} 未在 ProviderRegistry 中登记。可能原因：① 生成器 QuickSql.Generators 未作为 Analyzer 挂进编译；② 该 provider 程序集未被引用。");
-                return provider;
-            },
-            sp => new EntitySchemaRegistry(new ContractResolver(sp.GetRequiredService<IDbProvider>(), builder.Model,
-                defaultStringLength: builder.DefaultStringLength)));
-
-    /// <summary>AOT-safe 的登记段：provider 由显式工厂经 ProviderRegistry 的编译期登记表构造（零反射），
-    /// 注册表是 G1-only。Model 仍传下去——不是用来解析，是用来拒绝：Fluent 配置过的实体在 G1-only 档当场抛。</summary>
-    static IServiceCollection RegisterAotSafeCore(IServiceCollection services, QuickSqlOrmBuilder builder, GeneratedEntityLookup lookup)
-        => RegisterCommon(services, builder,
-            sp =>
-            {
-                if (!ProviderRegistry.TryCreate(builder.Kind, builder.DriverFactory!, out var provider))
-                    throw new InvalidOperationException(
-                        $"DbKind.{builder.Kind} 未在 ProviderRegistry 中登记。可能原因：① 生成器 QuickSql.Generators 未作为 Analyzer 挂进编译；② 该 provider 程序集未被引用。");
-                return provider;
-            },
-            sp => new G1OnlyEntitySchemaRegistry(sp.GetRequiredService<IDbProvider>(), lookup,
-                model: builder.Model, defaultStringLength: builder.DefaultStringLength));
-
-    /// <summary>两条注册路共用的登记段：校验、provider/注册表 Singleton、options 与 orm Scoped。
-    /// 本身不带标注——反射税由调用方注入的两颗工厂各自携带（G2 路在 RegisterCore 的标注里，
-    /// AOT-safe 路的两颗工厂零反射）。</summary>
+    /// <summary>四个重载共用的登记段：校验、provider/注册表 Singleton、options 与 orm Scoped。
+    /// 本身不带标注——有没有反射税由调用方递进来的那颗驱动工厂各自携带（内建表解析那一颗带 RUC，
+    /// 显式工厂那两颗零反射）。</summary>
     static IServiceCollection RegisterCommon(
         IServiceCollection services,
         QuickSqlOrmBuilder builder,
-        Func<IServiceProvider, IDbProvider> providerFactory,
-        Func<IServiceProvider, IEntitySchemaRegistry> registryFactory)
+        Func<IServiceProvider, DbProviderFactory> driverFactory)
     {
         // 启动期只校验静态串；工厂模式延到 Scoped 解析时再判。
         if (builder.ConnectionStringFactory is null && string.IsNullOrEmpty(builder.ConnectionString))
@@ -257,11 +177,22 @@ public static class QuickSqlServiceCollectionExtensions
         // （MS.DI 的描述表本就是登记时的产物，留活引用只会让"什么时候装的"变成猜）。
         var assembly = builder.AfterBuild.ToArray();
 
-        services.AddSingleton(providerFactory);
+        services.AddSingleton(sp =>
+        {
+            var factory = driverFactory(sp);
 
-        // 注册表只依赖 Provider + Model，都是启动期常量 → Singleton。
-        // 不依赖 QuickSqlOrmOptions（那是 Scoped 的），直接从 Provider 拿 Model。
-        services.AddSingleton(registryFactory);
+            if (!ProviderRegistry.TryCreate(builder.Kind, factory, out var provider))
+                throw new InvalidOperationException(
+                    $"DbKind.{builder.Kind} 未在 ProviderRegistry 中登记。可能原因：① 生成器 QuickSql.Generators 未作为 Analyzer 挂进编译；" +
+                    "② 该 provider 程序集未被引用。");
+
+            return provider;
+        });
+
+        // 注册表只依赖 Provider，都是启动期常量 → Singleton。
+        // 不依赖 QuickSqlOrmOptions（那是 Scoped 的），默认宽度直接从 builder 上拿。
+        services.AddSingleton<QuickSql.Schema.IEntitySchemaRegistry>(sp =>
+            new GeneratedEntitySchemaRegistry(sp.GetRequiredService<IDbProvider>(), defaultStringLength: builder.DefaultStringLength));
 
         // QuickSqlOrmOptions 走 Scoped：连接串每个请求可以不同（多租户每库一串）。
         // 与 EF Core 的 DbContextOptions<T> 同一条判据。
@@ -281,7 +212,7 @@ public static class QuickSqlServiceCollectionExtensions
         services.AddScoped(sp =>
         {
             var options = sp.GetRequiredService<QuickSqlOrmOptions>();
-            var schemas = sp.GetRequiredService<IEntitySchemaRegistry>();
+            var schemas = sp.GetRequiredService<QuickSql.Schema.IEntitySchemaRegistry>();
             var orm = new QuickSqlOrm(options, schemas);
 
             // 装配跑在建好之后、这条流上的第一条语句之前：按请求的过滤器、审计与日志钩子没有别的落点。

@@ -1,8 +1,8 @@
+using System.ComponentModel;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Data.Common;
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Providers.Gbase8s;
 using QuickSql.Query;
@@ -52,18 +52,10 @@ public sealed class Gbase8sDialectTests
     /// 所以拿它的 <c>ToSql()</c> 对读会得到一句一半真一半假的断言。</summary>
     static QuickSqlOrm kingbase() => Kingbase.Orm();
 
-    /// <summary>带模式的模型：只有 <see cref="A_named_schema_qualifies_the_table_as_a_owner"/> 需要它。
-    /// 与 <c>ChangeGuardTests</c>、<c>XuguDialectTests</c> 同一手法（Fluent 覆写而不是新建实体）。</summary>
+    /// <summary>带模式的组装根：<see cref="AppOrder"/> 的 [Table] 上写了模式名，
+    /// 方言册那一格"带模式的表名怎么拼"只需要这一个事实。</summary>
     static QuickSqlOrm ormWithSchema()
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().ToTable("QuickSqlOrder", "app");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
-    }
+        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString });
 
     static Order row(int n) => new()
     {
@@ -668,7 +660,7 @@ public sealed class Gbase8sDialectTests
     [Fact]
     public void A_named_schema_qualifies_the_table_as_an_owner_and_does_not_fold_it()
     {
-        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<Order>()));
+        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<AppOrder>()));
 
         Verify("ddl-qualified", sql);
 
@@ -727,9 +719,20 @@ public sealed class Gbase8sDialectTests
 
         // 刻意不把注释文本塞进建表语句：那一形在另五家是列内的 COMMENT '…' 子句，本家没有，
         // 造一条进去会得到一句库拒的建表——比不写注释严重得多（§1.2 原则 4）。
-        var ddl = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithComment().Schemas.Contract<Order>()));
+        var ddl = Statement(w => Provider.CodeFirst.EmitCreateTable(w, orm().Schemas.Contract<CommentedOrder>()));
 
         Checks.Absent("COMMENT", ddl);
+    }
+
+    /// <summary>带列注释的靶：本家没有 COMMENT ON 那一条，建表语句里也不许夹一句列内注释。</summary>
+    [Table("QuickSqlCommentedOrder")]
+    internal sealed class CommentedOrder
+    {
+        public int Id { get; set; }
+
+        [Description("客户名")]
+        [QuickColumn(Length = 64)]
+        public string? CustomerName { get; set; }
     }
 
     [Fact]
@@ -883,16 +886,6 @@ public sealed class Gbase8sDialectTests
 
     // ── 内部 ─────────────────────────────────────────────────────────
 
-    static QuickSqlOrm ormWithComment()
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().Property(o => o.CustomerName).HasComment("客户名");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
-    }
 
     static SqlWriter NewWriter(IDbProvider? provider = null)
         => new(new StringBuilder(), (provider ?? Provider).Dialect.ParameterPrefix);

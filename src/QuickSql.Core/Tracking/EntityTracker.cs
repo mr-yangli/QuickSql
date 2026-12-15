@@ -96,7 +96,7 @@ sealed class EntityTracker<T> : ITypeTracker where T : class
     {
         _orm = orm;
         _session = session;
-        // 会话级模型覆写（DbContext.OnModelCreating）那颗口：null = 照旧走组装根的注册表。
+        // 会话级注册表覆写口（外部传入的实现/替身）：null = 照旧走组装根的注册表。
         _schemas = schemas;
         _contractByTable = schemas is null ? null : table => QuickSqlOrm.ContractByTableName(schemas, table);
         _schema = (schemas ?? orm.Schemas).Schema<T>();

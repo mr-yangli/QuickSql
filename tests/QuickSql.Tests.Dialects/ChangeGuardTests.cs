@@ -1,6 +1,6 @@
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
+using System.ComponentModel.DataAnnotations.Schema;
 using QuickSql.Providers;
 using QuickSql.Schema;
 using QuickSql.Sql;
@@ -26,22 +26,30 @@ public sealed class ChangeGuardTests
 
     static QuickSqlOrm orm() => SqlServer.Orm();
 
-    static QuickSqlOrm ormWith(ModelConfiguration model)
-        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
-
-    /// <summary>模型上的 <c>Note</c>/<c>CustomerName</c>/<c>Amount</c> 各掰成一种"库里不接受等号"的类型。
-    /// 用 Fluent 覆写而不是新建一个实体：G1 只认 <c>[Table]</c>，新增实体会把整套等价性对拍牵连进来，
-    /// 而这一格要的只是"这一列在 SQL Server 上不可比"这一个事实。</summary>
-    static ModelConfiguration Lobbed()
+    /// <summary>三列各掰成一种"库里不接受等号"的靶实体。它自己是一张表，而不是在 <see cref="Order"/> 上覆写：
+    /// 元数据只有源生成这一个来源，而这一格要的只是"这一列在 SQL Server 上不可比"这一个事实。
+    /// 其余各列照 <see cref="Order"/> 的形状留着，好让"逐列判、不逐表判"在同一张表上量得出来。</summary>
+    [Table("QuickSqlLobbedRow")]
+    public class LobbedRow
     {
-        var model = new ModelConfiguration();
+        public int Id { get; set; }
 
-        model.Entity<Order>().Property(o => o.Note).HasDbType("xml");
-        model.Entity<Order>().Property(o => o.CustomerName).HasDbType("text");
-        model.Entity<Order>().Property(o => o.Amount).HasDbType("sql_variant");
+        [Column(TypeName = "text")]
+        public string? CustomerName { get; set; }
 
-        return model;
+        public int CustomerId { get; set; }
+
+        [Column(TypeName = "sql_variant")]
+        public decimal Amount { get; set; }
+
+        public OrderState State { get; set; }
+
+        public DateTime CreatedAt { get; set; }
+
+        public DateTime? PaidAt { get; set; }
+
+        [Column(TypeName = "xml")]
+        public string? Note { get; set; }
     }
 
     // ── 哪一列进得了守卫 ─────────────────────────────────────────────
@@ -49,14 +57,14 @@ public sealed class ChangeGuardTests
     [Fact]
     public void A_column_the_database_cannot_compare_is_refused_rather_than_hashed()
     {
-        var columns = ormWith(Lobbed()).Schemas.Contract<Order>().Columns;
+        var columns = orm().Schemas.Contract<LobbedRow>().Columns;
 
-        foreach (var member in new[] { nameof(Order.Note), nameof(Order.CustomerName), nameof(Order.Amount) })
+        foreach (var member in new[] { nameof(LobbedRow.Note), nameof(LobbedRow.CustomerName), nameof(LobbedRow.Amount) })
             Assert.False(Provider.ChangeGuard.Compares(columns.Single(c => c.MemberName == member)),
                 $"{member} 掰成了不接受等号的类型，守卫必须说不 —— 答『是』就是发一句库里执行不了的语句，或者更糟：拿哈希近似它。");
 
         // 同一张表上其余各列不受牵连：判据是逐列的，不是逐表的，更不是"看到 LOB 就把整型退回逐条"。
-        foreach (var member in new[] { nameof(Order.Id), nameof(Order.State), nameof(Order.CreatedAt), nameof(Order.PaidAt), nameof(Order.CustomerId) })
+        foreach (var member in new[] { nameof(LobbedRow.Id), nameof(LobbedRow.State), nameof(LobbedRow.CreatedAt), nameof(LobbedRow.PaidAt), nameof(LobbedRow.CustomerId) })
             Assert.True(Provider.ChangeGuard.Compares(columns.Single(c => c.MemberName == member)));
     }
 

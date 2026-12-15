@@ -161,7 +161,7 @@ public static class RawRowReader
         }
     }
 
-    /// <summary>一列能装下的 CLR 形状：ContractResolver 那份可映射判定的同一闭合集合，多加一颗 byte[]
+    /// <summary>一列能装下的 CLR 形状：源生成器那份可映射判定的同一闭合集合，多加一颗 byte[]
     /// （原生 SQL 常直接选 VARBINARY/BLOB 列；实体侧不认它是因为属性到列名的映射另有渠道，不是这里也要跟着挡）。
     /// 落在这族之外的一律走对象装配那条，struct 里"三个字段"的形状会撞在「没有无参构造/没有可写属性」
     /// 那句可读的报错上，而不是被当成标量去 Convert.ChangeType。</summary>

@@ -7,7 +7,6 @@ public enum MetadataLayer
     Convention = 1,
     DataAccessAnnotation = 2,
     QuickSqlAttribute = 3,
-    Fluent = 4,
 }
 
 /// <summary>长度的量纲。字符与字节两把尺子混用是中文列炸掉的典型根因。</summary>

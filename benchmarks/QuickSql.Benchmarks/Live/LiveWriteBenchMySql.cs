@@ -207,7 +207,7 @@ sealed class MySqlArms : IDisposable
         {
             Provider = provider,
             ConnectionString = cs,
-        }, new GeneratedEntitySchemaRegistry(provider, QuickSqlGeneratedMetadata.TryGet));
+        }, new GeneratedEntitySchemaRegistry(provider));
 
         var fsql = new FreeSqlBuilder().UseConnectionString(DataType.MySql, cs).Build();
 

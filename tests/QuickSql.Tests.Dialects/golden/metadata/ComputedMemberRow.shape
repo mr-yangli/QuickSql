@@ -1,0 +1,10 @@
+table = -.QuickSqlComputedMemberRow comment=-
+split = -
+source = -
+stable = -
+primary = Id
+nav = (0)
+coll = (0)
+[0] Id clr=Int64 col=Id len=Char:-/-B unicode=True null=False spoken=True key=True identity=True conc=False prec=-/- store=BIGINT comment=- origin=Convention: Id 命中 Id/{Entity}Id 形态
+[1] Type clr=Int32 col=Type len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=INT comment=- origin=Convention: QuickSqlComputedMemberRow.Type ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列
+[2] Name clr=String col=Name len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=NVARCHAR(MAX) comment=- origin=Convention: QuickSqlComputedMemberRow.Name ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← C# 非空 ⇒ 非空列

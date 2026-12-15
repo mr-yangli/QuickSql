@@ -8,7 +8,7 @@ using QuickSql.Sql;
 
 namespace QuickSql.Core.Schema;
 
-/// <summary>SyncStructure 的执行体。按 IEntitySchemaRegistry.RegisteredTypes 枚举全部实体，
+/// <summary>SyncStructure 的执行体。枚举要同步的实体（摸过的那些；一张都没摸过时是全部生成实体），
 /// 逐个比对库中是否已有对应表：缺失的用 ICodeFirstDialect.EmitCreateTable 生成 DDL，已有的按 StructureDiff
 /// 算出列级改动，再按策略执行或收集。一册实体可能住在几座库里：先按每张表自己声明的那座集群分组、
 /// 再一座一趟，分组判据与读写共用 DataSourceRouting.ClusterOf——"这张表建在哪座库"与"这条 INSERT 发往
@@ -54,7 +54,12 @@ public sealed class SchemaSyncer
         if (policy == SchemaSyncPolicy.Disabled)
             return SchemaSyncResult.Empty;
 
-        var types = _schemas.RegisteredTypes;
+        // 已经摸过几张表就同步那几张。一张都没摸过（启动期"先同步后使用"的常见顺序）时改问全部生成实体：
+        // 那份清单在编译期就齐全，不必靠"先碰一次契约"才枚举得到——否则这一趟静默交回 Empty，
+        // 症状是运行期"表不存在"。
+        var types = _schemas.RegisteredTypes is { Count: > 0 } touched
+            ? touched
+            : _schemas is IGeneratedEntityTypes generated ? generated.GeneratedTypes : [];
 
         if (types.Count == 0)
             return SchemaSyncResult.Empty;
@@ -64,7 +69,7 @@ public sealed class SchemaSyncer
 
         // 先分组再动工：一张表属于哪座库这件事只在这一处问一次（判据与读写共用 DataSourceRouting），
         // 于是"这一趟要开几条连接、脚本要分几段"是分组的结果，而不是各处再判一遍。
-        var byCluster = GroupByCluster(skipped);
+        var byCluster = GroupByCluster(types, skipped);
 
         // Script 模式不需要连库：只生成 DDL 文本，不检查表是否存在
         if (policy == SchemaSyncPolicy.Script)
@@ -361,15 +366,15 @@ public sealed class SchemaSyncer
 
     SqlWriter NewWriter() => new(new StringBuilder(), _provider.Dialect.ParameterPrefix);
 
-    /// <summary>把册子里每张表分到它自己那座集群那一格，分不进去的分表模板进 skipped。
+    /// <summary>把这一趟要同步的每张表分到它自己那座集群那一格，分不进去的分表模板进 skipped。
     /// 集群不在册时这里就抛（ConnectionSources 那句带在册清单的）：实体写了一个配置里没有的集群名，
     /// 症状本来就是"表建不出、语句发不出"，而这一格是它最便宜的现场——连库还没连，
     /// 报错里能同时看见那张表与那几座库的名字。</summary>
-    Dictionary<string, List<EntityContract>> GroupByCluster(List<string> skipped)
+    Dictionary<string, List<EntityContract>> GroupByCluster(IReadOnlyCollection<Type> types, List<string> skipped)
     {
         var byCluster = new Dictionary<string, List<EntityContract>>(StringComparer.Ordinal);
 
-        foreach (var clrType in _schemas.RegisteredTypes)
+        foreach (var clrType in types)
         {
             var contract = _schemas.Contract(clrType);
 

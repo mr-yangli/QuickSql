@@ -1,7 +1,6 @@
 using System.Data.Common;
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Providers.OracleBase;
 using QuickSql.Query;
@@ -46,19 +45,10 @@ public sealed class DamengDialectTests
 
     static QuickSqlOrm orm() => Dameng.Orm();
 
-    /// <summary>带模式的模型：只有 <see cref="Schemas_bit_has_a_sample_that_qualifies_a_table"/> 需要它。
-    /// 与 <c>ChangeGuardTests</c> 同一手法（Fluent 覆写而不是新建实体）：G1 只认 <c>[Table]</c>，
-    /// 新加一个实体会把三家的对拍账牵连进来，而这一格要的只是"契约上写了一个模式名"这一个事实。</summary>
+    /// <summary>带模式的组装根：<see cref="AppOrder"/> 的 [Table] 上写了模式名，
+    /// 方言册那一格"带模式的表名怎么拼"只需要这一个事实。</summary>
     static QuickSqlOrm ormWithSchema()
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().ToTable("QuickSqlOrder", "app");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = Family, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Family, model)));
-    }
+        => new(new QuickSqlOrmOptions { Provider = Family, ConnectionString = SqlServer.OfflineConnectionString });
 
     /// <summary>只有一用例需要改选项：<c>Skip/Take</c> 无 <c>OrderBy</c> 在共用层默认是抛，
     /// 而这一族的 <c>ROWNUM</c> 本来就不要求序（要的是确定性，不是语法），所以要看它长什么样得先放开策略。</summary>
@@ -465,7 +455,7 @@ public sealed class DamengDialectTests
     [Fact]
     public void A_named_schema_qualifies_the_table_and_folds_with_it()
     {
-        var sql = Statement(w => Family.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<Order>()));
+        var sql = Statement(w => Family.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<AppOrder>()));
 
         Verify("ddl-qualified", sql);
 

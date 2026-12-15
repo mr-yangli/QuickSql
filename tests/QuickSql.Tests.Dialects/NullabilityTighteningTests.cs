@@ -31,7 +31,7 @@ public sealed class NullabilityTighteningTests
     /// <summary>契约里 <c>Title</c> 非空、<c>Note</c> 可空：前者配库里那句"可空"是收紧，后者配库里那句
     /// "非空"是放宽。两列各钉一个方向。</summary>
     [Table("TIGHT_PROBE")]
-    sealed class Probe
+    internal sealed class Probe
     {
         public int Id { get; set; }
 

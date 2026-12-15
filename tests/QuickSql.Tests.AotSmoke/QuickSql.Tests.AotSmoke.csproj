@@ -4,7 +4,7 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <RootNamespace>QuickSql.Tests.AotSmoke</RootNamespace>
-    <Description>Native AOT 真发布冒烟闸：G1-only 注册表 + 显式驱动工厂，scratch SQLite 上跑 CRUD/Where/引用 Include/非生成实体拒绝。量的是「AOT 产物里跑不跑得动」，不是「静态干不干净」——后者归 src/ 的分析器闸。</Description>
+    <Description>Native AOT 真发布冒烟闸：默认入口 + 显式驱动工厂，scratch SQLite 上跑 CRUD/Where/引用 Include/非生成实体拒绝。量的是「AOT 产物里跑不跑得动」，不是「静态干不干净」——后者归 src/ 的分析器闸。</Description>
     <PublishAot>true</PublishAot>
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
     <CompilerGeneratedFilesOutputPath>Generated</CompilerGeneratedFilesOutputPath>

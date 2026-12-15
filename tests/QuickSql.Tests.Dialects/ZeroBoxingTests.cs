@@ -38,11 +38,10 @@ public sealed class ZeroBoxingTests
 {
     static readonly IDbProvider Provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
 
-    static IEntitySchemaRegistry Reflected() => new EntitySchemaRegistry(new ContractResolver(Provider));
 
-    static IEntitySchemaRegistry Generated() => new GeneratedEntitySchemaRegistry(Provider, QuickSqlGeneratedMetadata.TryGet);
+    static IEntitySchemaRegistry Generated() => new GeneratedEntitySchemaRegistry(Provider);
 
-    static EntityContract Contract() => Reflected().Contract(typeof(Order));
+    static EntityContract Contract() => Generated().Contract(typeof(Order));
 
     // ── ① 判定：只有"驱动交回的类型与声明类型是同一个"才直读 ──────────────────
 
@@ -164,7 +163,7 @@ public sealed class ZeroBoxingTests
 
         // 七次而不是八次：枚举那一列在 Probe 的第一条短路里就出去了，根本没问驱动。
         int[] asks = [0, 1, 2, 3, 5, 6, 7];
-        var rows = Materializer.EntityRows<Order>(Reflected().ReadDelegate(typeof(Order)), contract);
+        var rows = Materializer.EntityRows<Order>(Generated().ReadDelegate(typeof(Order)), contract);
 
         using var first = OrderRows(3);
         var read = 0;
@@ -229,7 +228,7 @@ public sealed class ZeroBoxingTests
         Assert.Equal(expected, atFour.Ops);
 
         // 偏移那一档真的能读：第 4 列起才是实体，读出来的值必须与零偏移那张一模一样。
-        var offset = Materializer.EntityRows<Order>(Reflected().ReadDelegate(typeof(Order)), contract, 4);
+        var offset = Materializer.EntityRows<Order>(Generated().ReadDelegate(typeof(Order)), contract, 4);
 
         Assert.Equal(1, offset(wide).Id);
         Assert.Equal(OrderState.Shipped, offset(wide).State);
@@ -237,12 +236,12 @@ public sealed class ZeroBoxingTests
 
     // ── ④ 值：省装箱不改值，可空性也不改 ─────────────────────────────────────
 
-    /// <summary>同一只 reader、同一张票喂给两条路（G1 生成的、G2 反射的），而票的档位只由
+    /// <summary>同一只 reader、同一张票的臂档与"全装箱"档各喂一次，而票的档位只由
     /// <see cref="ReadOps.Build"/> 落一次。<b>这里给两次读用的是同一张票与同一张票的"全装箱"版本</b>：
-    /// 前者走臂，后者整列退回门。四只对象必须逐格相同 —— 这才说明臂省的是"怎么取"，不是"取什么"。
-    /// 绝对值也一起钉（<see cref="Order"/> 那一行的八个成员），否则四只一起错也相等。</summary>
+    /// 前者走臂，后者整列退回门。两只对象必须逐格相同 —— 这才说明臂省的是"怎么取"，不是"取什么"。
+    /// 绝对值也一起钉（<see cref="Order"/> 那一行的八个成员），否则两只一起错也相等。</summary>
     [Fact]
-    public void Direct_arms_and_the_boxed_door_return_the_same_row_on_both_paths()
+    public void Direct_arms_and_the_boxed_door_return_the_same_row()
     {
         var contract = Contract();
 
@@ -263,19 +262,16 @@ public sealed class ZeroBoxingTests
             "CreatedAt=2026-01-02T03:04:05.0000000", "PaidAt=", "Note=加急，别丢字",
         };
 
-        foreach (var schemas in new[] { Reflected(), Generated() })
-        {
-            var read = schemas.ReadDelegate(typeof(Order));
+        var read = Generated().ReadDelegate(typeof(Order));
 
-            Assert.Equal(shape, Vals((Order) read(reader, armed)));
-            Assert.Equal(shape, Vals((Order) read(reader, boxed)));
+        Assert.Equal(shape, Vals((Order) read(reader, armed)));
+        Assert.Equal(shape, Vals((Order) read(reader, boxed)));
 
-            // 空值那一列是 PaidAt（DateTime? 成员）：它由可空那一族臂或门给 null，两种票都得钉。
-            // 非空值类型成员那一侧的 NULL 行为在 A_null_keeps_the_nullability_of_the_member 里改判了
-            // （第七笔：臂不再问 IsDBNull ⇒ 抛），所以这一片替身把 Id 留成有值。
-            Assert.Null(((Order) read(reader, armed)).PaidAt);
-            Assert.Null(((Order) read(reader, boxed)).PaidAt);
-        }
+        // 空值那一列是 PaidAt（DateTime? 成员）：它由可空那一族臂或门给 null，两种票都得钉。
+        // 非空值类型成员那一侧的 NULL 行为在 A_null_keeps_the_nullability_of_the_member 里改判了
+        // （第七笔：臂不再问 IsDBNull ⇒ 抛），所以这一片替身把 Id 留成有值。
+        Assert.Null(((Order) read(reader, armed)).PaidAt);
+        Assert.Null(((Order) read(reader, boxed)).PaidAt);
 
         Assert.Equal("QuickSqlGeneratedOrderSchema", Generated().Schema<Order>().GetType().Name);
     }
@@ -289,8 +285,7 @@ public sealed class ZeroBoxingTests
     /// mysql 268.9 ns/行），所以「非空值类型成员 + 库里是 NULL」现在是<em>抛</em>而不是给 <c>0</c> ——
     /// 库里塞了模型说不可能有的东西，谎话不再被咽下来。装箱票那一侧由门接住，照旧给 <c>0</c>，
     /// 这一半没动。可空成员那一侧两头都钉：可空成员 + NULL ⇒ <c>null</c>（臂与门都得给），
-    /// 因为可空那一族 11 首臂仍问 <c>IsDBNull</c>。四条组合（G1/G2 × 臂票/装箱票）都跑，
-    /// 因为摊平可能只发生在一侧的模板上。</para></summary>
+    /// 因为可空那一族 11 首臂仍问 <c>IsDBNull</c>。两条组合（臂票/装箱票）都跑。</para></summary>
     [Fact]
     public void A_null_keeps_the_nullability_of_the_member()
     {
@@ -338,34 +333,31 @@ public sealed class ZeroBoxingTests
 
         var softBoxed = new ReadPlan(softPlan.Offset, new byte[contract.Columns.Length]);
 
-        foreach (var schemas in new[] { Reflected(), Generated() })
+        var read = Generated().ReadDelegate(typeof(Order));
+
+        // 第七笔改判的正身见证：非空 int 成员 + 库里 NULL + 臂票 ⇒ 抛（臂不再问 IsDBNull，
+        // 替身与真驱动同形，原始访问器在空值上就是抛）。
+        var thrown = Assert.Throws<InvalidCastException>(() => read(raw, plan));
+
+        Assert.Contains("列 Id 的这一行是空值", thrown.Message, StringComparison.Ordinal);
+
+        // 装箱票那一侧由门接住，非空成员照旧给声明类型的 default —— 这一半没跟着改。
+        var boxed = (Order) read(raw, allBoxed);
+
+        Assert.Equal(0, boxed.Id);
+        Assert.Null(boxed.CustomerName);
+        Assert.Equal(42, boxed.CustomerId);
+        Assert.Equal(Moment, boxed.CreatedAt);
+        Assert.Null(boxed.PaidAt);
+
+        // 可空那一族两头都钉：NULL ⇒ null，不摊平成 0001-01-01。
+        foreach (var ticket in new[] { softPlan, softBoxed })
         {
-            var read = schemas.ReadDelegate(typeof(Order));
+            var order = (Order) read(soft, ticket);
 
-            // 第七笔改判的正身见证：非空 int 成员 + 库里 NULL + 臂票 ⇒ 抛（臂不再问 IsDBNull，
-            // 替身与真驱动同形，原始访问器在空值上就是抛）。
-            var thrown = Assert.Throws<InvalidCastException>(() => read(raw, plan));
-
-            Assert.Contains("列 Id 的这一行是空值", thrown.Message, StringComparison.Ordinal);
-
-            // 装箱票那一侧由门接住，非空成员照旧给声明类型的 default —— 这一半没跟着改。
-            var boxed = (Order) read(raw, allBoxed);
-
-            Assert.Equal(0, boxed.Id);
-            Assert.Null(boxed.CustomerName);
-            Assert.Equal(42, boxed.CustomerId);
-            Assert.Equal(Moment, boxed.CreatedAt);
-            Assert.Null(boxed.PaidAt);
-
-            // 可空那一族两头都钉：NULL ⇒ null，不摊平成 0001-01-01。
-            foreach (var ticket in new[] { softPlan, softBoxed })
-            {
-                var order = (Order) read(soft, ticket);
-
-                Assert.Null(order.PaidAt);
-                Assert.Null(order.CustomerName);
-                Assert.Equal(7, order.Id);
-            }
+            Assert.Null(order.PaidAt);
+            Assert.Null(order.CustomerName);
+            Assert.Equal(7, order.Id);
         }
     }
 
@@ -400,16 +392,13 @@ public sealed class ZeroBoxingTests
         Assert.Equal(new[] { ReadOps.Boxed, ReadOps.String, ReadOps.Boxed, ReadOps.Boxed,
             ReadOps.Boxed, ReadOps.DateTime, ReadOps.DateTime, ReadOps.String }, plan.Ops);
 
-        var order = (Order) Reflected().ReadDelegate(typeof(Order))(reader, plan);
+        var order = (Order) Generated().ReadDelegate(typeof(Order))(reader, plan);
 
         Assert.Equal(1, order.Id);
         Assert.Equal(42, order.CustomerId);
         Assert.Equal(1234.5600m, order.Amount);
         Assert.Equal(OrderState.Shipped, order.State);
         Assert.Null(order.PaidAt);
-
-        // 换成 G1 的同一条票：两侧对"哪些列不能直读"的判断必须一模一样（§13.11 在这一格上的口径）。
-        Assert.Equal(Vals(order), Vals((Order) Generated().ReadDelegate(typeof(Order))(reader, plan)));
     }
 
     // ── ⑤ 省下来的确实是装箱那一份 ───────────────────────────────────────────
@@ -421,7 +410,7 @@ public sealed class ZeroBoxingTests
     /// <c>State</c>（成员是枚举，两侧都进门 ⇒ 不省）、<c>CreatedAt</c>、<c>PaidAt</c>（NULL ⇒ 不省）、
     /// 两个字符串列（引用不装箱 ⇒ 不省）。下界因此取"三颗整数盒 + 一颗 decimal 盒"这一档，实测数打进失败消息。</summary>
     [Fact]
-    public void Both_paths_save_the_boxing_on_the_columns_that_have_arms()
+    public void Arms_save_the_boxing_on_the_columns_that_have_them()
     {
         var contract = Contract();
 
@@ -432,24 +421,15 @@ public sealed class ZeroBoxingTests
         var armed = ReadOps.Build(reader, contract, 0);
         var boxed = new ReadPlan(armed.Offset, new byte[contract.Columns.Length]);
 
-        var report = new List<string>();
-        var least = double.MaxValue;
+        var read = Generated().ReadDelegate(typeof(Order));
 
-        foreach (var (name, schemas) in new[] { ("G2", Reflected()), ("G1", Generated()) })
-        {
-            var read = schemas.ReadDelegate(typeof(Order));
+        var direct = PerCall(() => _ = read(reader, armed));
+        var viaDoor = PerCall(() => _ = read(reader, boxed));
+        var saved = viaDoor - direct;
 
-            var direct = PerCall(() => _ = read(reader, armed));
-            var viaDoor = PerCall(() => _ = read(reader, boxed));
-
-            least = Math.Min(least, viaDoor - direct);
-
-            report.Add($"{name}：直读 {direct} B/行，装箱口 {viaDoor} B/行，省 {Math.Round(viaDoor - direct, 1)} B");
-        }
-
-        Assert.True(least >= 48,
-            "直读臂没有省下装箱（Id/CustomerId/Amount/CreatedAt 至少各一颗盒子）：\n  " +
-            string.Join("\n  ", report) + "\n  判据下界 48 B，实测两侧最小省量 " + Math.Round(least, 1) + " B。");
+        Assert.True(saved >= 48,
+            "直读臂没有省下装箱（Id/CustomerId/Amount/CreatedAt 至少各一颗盒子）：\n" +
+            $"  直读 {direct} B/行，装箱口 {viaDoor} B/行，省 {saved} B。\n  判据下界 48 B。");
     }
 
     /// <summary>与 <c>TypedReadTests</c> 同一个量法：先预热到稳定分层，再按当前线程字节数取差。
@@ -532,11 +512,11 @@ public sealed class ZeroBoxingTests
         Assert.Equal(plain.Length, keyed);
     }
 
-    /// <summary>G1 与 G2 的队列靠<b>方法名</b>对齐（G2 从方法组转换拿句柄，G1 的模板按名字发射调用）。
+    /// <summary>臂队列靠<b>方法名</b>对齐（生成的模板按名字发射调用）。
     /// 这里核对的是生成器那张"CLR 全名 → 臂名后缀"表：每一条都必须能在 <c>DirectRead</c> 上找到
     /// 对应的那一首（可空值类型还要找到 <c>ReadNullable</c> 那一首），而臂的总数不能比表多 ——
     /// <b>多出来的一首就是没人调的死码，而少一首是静默不省</b>，两种都只会留在源码里烂掉（§12.7 C 的口径）。
-    /// <see cref="Both_paths_save_the_boxing_on_the_columns_that_have_arms"/> 只覆盖 <see cref="Order"/> 用到的那几型，
+    /// <see cref="Arms_save_the_boxing_on_the_columns_that_have_them"/> 只覆盖 <see cref="Order"/> 用到的那几型，
     /// 补不上这一格。</summary>
     [Fact]
     public void The_generators_arm_table_and_the_runtime_arms_are_the_same_set()

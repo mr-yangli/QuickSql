@@ -1,129 +1,154 @@
 using System.Data.Common;
-using System.Diagnostics.CodeAnalysis;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 
 namespace QuickSql.Schema;
 
-/// <summary>G1 注册表：实体事实由源生成器在编译期算好，这里只做两件事——让 EntityContractFactory 补上
-/// provider 那一半，以及把生成的 schema/validator 缓存住（TypeTable：命中路径一次易失读加一次冻结表查找，
-/// 没有锁）。命中时全程零反射、零表达式树、零 MakeGenericType。未命中的实体（没标注 [Table]、有基类、
-/// 或被 Fluent 配置过）逐条退回 EntitySchemaRegistry，所以这是「按实体混合」而不是「整库二选一」；
-/// Fluent 那条退回是硬要求：Fluent 压在注解之上，而生成器看不到运行期的 ModelConfiguration，
-/// 让它接管就会把高优先层的配置静默吃掉。也正因为这个兜底口在，标注才打在类上——
-/// 想在 trim/AOT 下拿到「0 动态代码」，条件不是换注册表而是每个实体都被生成过，
-/// 那件事由 QuickSql003 诊断保证，不是由这里默默假设。</summary>
-[RequiresUnreferencedCode("G1 未命中的实体退回反射解析：按运行期 Type 走属性与注解（§12.7 A 的 G2 级）。")]
-[RequiresDynamicCode("G1 未命中的实体退回 G2，而 G2 的读取器是表达式树编译出来的。")]
-public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IEntitySchemaConfiguration
+/// <summary>注册表的构造选项。校验只有两档可开：ContractOnly（生成的校验器，尺子来自列契约）与 Off。
+/// DataAnnotations 与 Custom 两档没有实现——它们要读运行期的注解实例，那是反射档的事。</summary>
+public sealed record EntitySchemaOptions(ValidationMode Mode = ValidationMode.ContractOnly);
+
+/// <summary>能交出「全部生成实体」清单的注册表。结构同步在一张表都还没摸过的那一场靠它枚举。</summary>
+public interface IGeneratedEntityTypes
 {
-    readonly GeneratedEntityLookup _lookup;
-    readonly EntitySchemaRegistry _fallback;
+    IReadOnlyCollection<Type> GeneratedTypes { get; }
+}
+
+/// <summary>实体元数据注册表——QuickSql 唯一的那一颗。实体事实由源生成器在编译期算好，这里只做两件事：
+/// 让 EntityContractFactory 补上 provider 那一半，以及把生成的 schema/validator 缓存住（TypeTable：命中路径一次易失读
+/// 加一次冻结表查找，没有锁）。命中时全程零反射、零表达式树、零 MakeGenericType，所以类上不带 RUC/RDC。
+/// <para><b>没有反射兜底</b>：未命中当场抛 NotSupportedException，而不是静默退回任何解析。未命中的原因只有两类——
+/// 那个类型没有标 [Table]（生成器看不见它），或者编译它的那个项目没把 QuickSql.Generators 挂作 Analyzer。
+/// 带 [Table] 却不满足生成条件的形状（init 或受限写口、没有公共无参构造器、泛型、抽象类）由 QuickSql003
+/// 在编译期报错，运行期等不到它们。</para>
+/// <para>取数口有两个来源：构造时显式递进来的那一份先问（测试替身、手工接线），其次是进程级的
+/// <see cref="GeneratedEntityRegistry"/>——各程序集的模块初始化器自登记，默认入口不必手递。</para></summary>
+public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IEntitySchemaConfiguration, IGeneratedEntityTypes
+{
+    readonly GeneratedEntityLookup? _lookup;
     readonly ITypeMap _types;
+    readonly bool _integralPrimaryKeyAutoIncrement;
+    readonly int? _defaultStringLength;
     readonly TypeTable<EntityContract> _contracts = new();
     readonly TypeTable<object> _schemas = new();
     readonly TypeTable<object> _validators = new();
     readonly TypeTable<Func<DbDataReader, ReadPlan, object>> _readers = new();
 
-    /// <summary>G1 侧"解析过哪些实体"的账。RegisteredTypes 若只透传兜底那一份，纯 G1 库上
-    /// SchemaSyncer 就枚举不到任何一张生成表，SyncStructureAsync 静默交回 Empty
-    /// （启动期"先 Sync 后写"的顺序下症状是运行期"表不存在"）。登记放在只跑一次的工厂里，命中路径零额外成本。</summary>
-    readonly TypeTable<byte> _g1Types = new();
+    /// <summary>解析过哪些实体的账。RegisteredTypes 只透传这一份：启动期就调 SyncStructure 而一张表都没摸过时，
+    /// 它是空的——那一场由 SchemaSyncer 改问 <see cref="GeneratedTypes"/>。</summary>
+    readonly TypeTable<byte> _resolved = new();
 
-    public IReadOnlyCollection<Type> RegisteredTypes
-        => _g1Types.Count == 0
-            ? _fallback.RegisteredTypes
-            : [.. _g1Types.Keys, .. _fallback.RegisteredTypes];
-    readonly bool _integralPrimaryKeyAutoIncrement;
-    readonly int? _defaultStringLength;
-
-    public GeneratedEntitySchemaRegistry(IDbProvider provider, GeneratedEntityLookup lookup, EntitySchemaOptions? options = null, ModelConfiguration? model = null,
-        bool integralPrimaryKeyAutoIncrement = true, int? defaultStringLength = null)
+    public GeneratedEntitySchemaRegistry(
+        IDbProvider provider,
+        GeneratedEntityLookup? lookup = null,
+        EntitySchemaOptions? options = null,
+        bool integralPrimaryKeyAutoIncrement = true,
+        int? defaultStringLength = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        ArgumentNullException.ThrowIfNull(lookup);
 
         _types = provider.Types;
         _lookup = lookup;
         Options = options ?? new EntitySchemaOptions();
         _integralPrimaryKeyAutoIncrement = integralPrimaryKeyAutoIncrement;
-        _defaultStringLength = defaultStringLength;
-        Resolver = new ContractResolver(provider, model, integralPrimaryKeyAutoIncrement, defaultStringLength);
-        _fallback = new EntitySchemaRegistry(Resolver, Options);
-    }
 
-    /// <summary>退回口用的解析器。G1 命中的实体不会经过它。</summary>
-    public ContractResolver Resolver { get; }
+        // 0 与负数是配置错误而不是"关掉"——关掉就是不设这一格；要某一列不受默认约束，在那一列上显式给非正数。
+        _defaultStringLength = defaultStringLength is null or > 0
+            ? defaultStringLength
+            : throw new ArgumentOutOfRangeException(nameof(defaultStringLength), defaultStringLength,
+                "DefaultStringLength 只收正整数：null 表示不设默认（维持未声明 ⇒ provider 大文本），" +
+                "要某一列不受默认约束请显式给非正数（[QuickColumn(Length = -1)] 或 [StringLength(-1)]）。");
+    }
 
     public EntitySchemaOptions Options { get; }
 
     public bool IntegralPrimaryKeyAutoIncrement => _integralPrimaryKeyAutoIncrement;
+
     public int? DefaultStringLength => _defaultStringLength;
 
+    /// <summary>解析过的实体类型。结构同步在「已经摸过几张表」的那一场按它枚举。</summary>
+    public IReadOnlyCollection<Type> RegisteredTypes => _resolved.Keys;
+
+    /// <summary>进程级登记的全部生成实体，不要求它们被摸过。</summary>
+    public IReadOnlyCollection<Type> GeneratedTypes => GeneratedEntityRegistry.Types;
+
     public EntityContract Contract(Type clrType)
-        => Find(clrType) is null
-            ? _fallback.Contract(clrType)
-            : _contracts.GetOrAdd(clrType, static (type, self) => self.BuildContract(type), this);
+        => _contracts.GetOrAdd(clrType, static (type, self) => self.BuildContract(type), this);
 
     public EntityContract Contract<T>() where T : class => Contract(typeof(T));
 
     public IEntityTypeSchema<T> Schema<T>() where T : class
-        => Find(typeof(T)) is null
-            ? _fallback.Schema<T>()
-            : (IEntityTypeSchema<T>)_schemas.GetOrAdd(typeof(T), static (type, self) => self.BuildSchema(type), this);
+        => (IEntityTypeSchema<T>)_schemas.GetOrAdd(typeof(T), static (type, self) => self.BuildSchema(type), this);
 
     public IEntityValidator<T> Validator<T>() where T : class
-        => GeneratedValidator(typeof(T)) is null
-            ? _fallback.Validator<T>()
-            : (IEntityValidator<T>)_validators.GetOrAdd(typeof(T), static (type, self) => self.BuildValidator(type), this);
+    {
+        if (Options.Mode == ValidationMode.Off)
+            return NullValidator<T>.Instance;
 
-    /// <summary>命中 G1 时读取器直接来自生成的 IBoxedEntityTypeSchema：
-    /// 反射装箱那一步（EntitySchemaRegistry 里的 MakeGenericMethod）在这条路径上不存在。</summary>
+        if (Options.Mode != ValidationMode.ContractOnly)
+            throw new NotSupportedException(
+                $"ValidationMode.{Options.Mode} 没有实现：那一档要读运行期的注解实例（ValidationAttribute.IsValid），" +
+                "QuickSql 的校验器由源生成器产出，只有 ContractOnly 与 Off 两档。");
+
+        return (IEntityValidator<T>)_validators.GetOrAdd(typeof(T), static (type, self) => self.BuildValidator(type), this);
+    }
+
+    /// <summary>读取器直接来自生成的 IBoxedEntityTypeSchema：没有「按 Type 反射装箱」那一步。</summary>
     public Func<DbDataReader, ReadPlan, object> ReadDelegate(Type clrType)
-        => Find(clrType) is null
-            ? _fallback.ReadDelegate(clrType)
-            : _readers.GetOrAdd(clrType, static (type, self) => ((IBoxedEntityTypeSchema)self.BuildSchema(type)).BoxedReader, this);
+        => _readers.GetOrAdd(clrType, static (type, self) => ((IBoxedEntityTypeSchema)self.BuildSchema(type)).BoxedReader, this);
 
-    /// <summary>按列序读值那一颗在两侧同形：G1 交回生成的 schema（它的 GetValue 是编译期写死的强转），
-    /// G2 交回启动期编译好的委托表。树形闭包与急切加载的回填都走这一颗，热路径上不再有按名字反射读成员这一步。</summary>
+    /// <summary>按列序读值的非泛型口：交回生成的 schema（它的 GetValue 是编译期写死的强转）。
+    /// 树形闭包与急切加载的回填都走这一颗。</summary>
     public IBoxedEntityAccessor Accessors(Type clrType)
-        => Find(clrType) is null
-            ? _fallback.Accessors(clrType)
-            : (IBoxedEntityAccessor)_schemas.GetOrAdd(clrType, static (type, self) => self.BuildSchema(type), this);
+        => (IBoxedEntityAccessor)_schemas.GetOrAdd(clrType, static (type, self) => self.BuildSchema(type), this);
 
-    GeneratedEntityMetadata? Find(Type clrType)
-        => _lookup(clrType, out var metadata) && Resolver.Configuration.Find(clrType) is null ? metadata : null;
+    GeneratedEntityMetadata Facts(Type clrType)
+    {
+        if (_lookup is not null && _lookup(clrType, out var explicitFacts) && explicitFacts is not null)
+            return explicitFacts;
 
-    /// <summary>只有 ValidationMode.ContractOnly 档有生成的校验器：再往上一档要读注解实例
-    /// （ValidationAttribute.IsValid），那是运行期的东西，交给反射兜底路径。</summary>
-    Func<EntityContract, object>? GeneratedValidator(Type clrType)
-        => Options.Mode == ValidationMode.ContractOnly && Find(clrType) is { CreateValidator: { } create } ? create : null;
+        if (GeneratedEntityRegistry.TryGet(clrType, out var registered) && registered is not null)
+            return registered;
 
-    /// <summary>编译期事实 + provider 那一半 = 最终契约。与 G2 共用这一个收尾器，
-    /// 所以「生成路径与反射路径逐字段相等」不是巧合，而是同一段代码的两个输入。</summary>
+        throw new NotSupportedException(
+            $"实体 {clrType.Name} 不在生成事实册里：QuickSql 的元数据只来自源生成器，没有反射兜底。" +
+            "三种常见原因：① 它没有标 [Table]（System.ComponentModel.DataAnnotations.Schema.TableAttribute）；" +
+            "② 编译它的那个项目没把 QuickSql.Generators 挂作 Analyzer（NuGet 装法即挂进编译；仓库内源码引用要写 OutputItemType=\"Analyzer\"）；" +
+            "③ 它在别的程序集里，而那个程序集还没被碰过——引用一次它的任何类型即可。");
+    }
+
+    /// <summary>编译期事实 + provider 那一半 = 最终契约。</summary>
     EntityContract BuildContract(Type clrType)
     {
-        var metadata = Find(clrType)!;
+        var metadata = Facts(clrType);
 
         var contract = EntityContractFactory.Build(metadata.ClrType, metadata.Table, metadata.Columns, metadata.Indexes,
             metadata.Relationships, _types, _integralPrimaryKeyAutoIncrement, metadata.SkipIndexes, _defaultStringLength, metadata.Stable);
 
-        _g1Types.Add(clrType, 0);
+        _resolved.Add(clrType, 0);
         return contract;
     }
 
     object BuildSchema(Type clrType)
     {
-        var metadata = Find(clrType)!;
+        var metadata = Facts(clrType);
 
         return metadata.CreateSchema(Contract(metadata.ClrType));
     }
 
     object BuildValidator(Type clrType)
     {
-        var metadata = Find(clrType)!;
+        var metadata = Facts(clrType);
 
-        return metadata.CreateValidator!(Contract(metadata.ClrType));
+        return metadata.CreateValidator(Contract(metadata.ClrType));
+    }
+
+    sealed class NullValidator<T> : IEntityValidator<T> where T : class
+    {
+        public static readonly NullValidator<T> Instance = new();
+
+        public ValidationMode Mode => ValidationMode.Off;
+
+        public bool TryValidate(T entity, List<ValidationFailure> failures) => true;
     }
 }

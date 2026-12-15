@@ -2,7 +2,6 @@ using System.ComponentModel.DataAnnotations.Schema;
 using System.Data.Common;
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Providers.MySqlBase;
 using QuickSql.Query;
@@ -59,19 +58,10 @@ public sealed class MySqlDialectTests
 
     static QuickSqlOrm orm() => MySql.Orm();
 
-    /// <summary>带模式的模型：只有 <see cref="A_named_schema_qualifies_the_table_and_keeps_its_case"/> 需要它。
-    /// 与 <c>ChangeGuardTests</c>、<c>DamengDialectTests</c> 同一手法（Fluent 覆写而不是新建实体）：G1 只认
-    /// <c>[Table]</c>，新加一个实体会把四家的对拍账牵连进来，而这一格要的只是"契约上写了一个模式名"这一个事实。</summary>
+    /// <summary>带模式的组装根：<see cref="AppOrder"/> 的 [Table] 上写了模式名，
+    /// 方言册那一格"带模式的表名怎么拼"只需要这一个事实。</summary>
     static QuickSqlOrm ormWithSchema()
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().ToTable("QuickSqlOrder", "app");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
-    }
+        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString });
 
     static Order row(int n) => new()
     {
@@ -522,7 +512,7 @@ public sealed class MySqlDialectTests
     [Fact]
     public void A_named_schema_qualifies_the_table_and_keeps_its_case()
     {
-        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<Order>()));
+        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<AppOrder>()));
 
         Verify("ddl-qualified", sql);
 

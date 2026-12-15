@@ -85,10 +85,10 @@ public sealed class LiveArms : IDisposable
         {
             Provider = provider,
             ConnectionString = cs,
-        }, new GeneratedEntitySchemaRegistry(provider, QuickSqlGeneratedMetadata.TryGet,
+        }, new GeneratedEntitySchemaRegistry(provider,
             // 显式 Id 口径：关掉「整型主键即自增」约定，WideRow.Id 落进插入列清单（30 列），
             // 与另三家（Dapper/FreeSql/SqlSugar 显式插 Id）齐平，消去默认装配口 29 列那 1/30 的列差。
-            // 只动 Live 臂这颗 G1 注册表；离线套件与门禁走 Harness.Generated（默认 true），不受影响。
+            // 只动 Live 臂这一颗注册表；离线套件与门禁走 Harness.Generated（默认约定），不受影响。
             integralPrimaryKeyAutoIncrement: false));
 
         var fsql = new FreeSqlBuilder()

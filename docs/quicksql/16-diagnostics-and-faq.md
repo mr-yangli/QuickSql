@@ -53,14 +53,19 @@ var sql = orm.Select<Order>().Where(o => o.Id == 7).ToSql();
 | `QuickSql.Tracking` | `EntityEntry`/`PropertyEntry`/`EntityState`/`SaveChangesReport` |
 | `QuickSql.Execution` | `AdoExecutor`（`orm.Ado`）、`RawSql`、`ExecutionTag` |
 | `QuickSql.Sql` | `DialectSql`（`ToSql()`/`ToLogSql()` 的返回类型） |
-| `QuickSql.Metadata` / `QuickSql.Metadata.Fluent` | 特性、契约类型（`EntityContract`/`ColumnContract`）/ `ModelConfiguration` 与 builder |
+| `QuickSql.Metadata` | 特性、契约类型（`EntityContract`/`ColumnContract`） |
 | `QuickSql.Aop` | `QuickSqlAop` 与全部事件/钩子类型 |
 | `QuickSql.Generated` | 源生成器产物（`QuickSqlGeneratedMetadata`） |
+
+`QuickSql.Metadata.Fluent`（`ModelConfiguration` 与 builder）已随反射兜底一并移除；映射请只用 `[Table]` / `[Column]` / `[QuickColumn]` 等注解。
 
 ## 5. FAQ
 
 ### Q：装了包，`Create` 报"生成器未挂进编译"？
 `QuickSql.Generators` 没装（或源码引用没按 `OutputItemType="Analyzer"` 挂）。NuGet 装法装上即生效；实体不标 `[Table]` 的也要装（provider 登记靠它）。
+
+### Q：编译报 `QuickSql003`？
+它是 **Error**：实体带 `[Table]` 却不满足源生成条件（无公共无参构造器、读写口非 public 含 `init`、泛型、静态类等），不满足生成条件即编译期拒绝——没有反射兜底，请改实体形状或用注解表达映射。未标 `[Table]` 的类型生成器看不见，被当实体用时运行期抛 `NotSupportedException`。
 
 ### Q：为什么我的属性没被映射成列？
 按序自查：① `[NotMapped]`？② 只有 getter（判据是"有没有写口"，`{ get; protected set; }` 算有）？③ 是导航属性（被识别为关系）？④ 是集合属性？读 `orm.Schemas.Contract<T>()` 的 `Columns` 一眼定案。

@@ -36,6 +36,12 @@
     <ProjectReference Include="..\QuickSql.Tests.Common\QuickSql.Tests.Common.csproj" />
   </ItemGroup>
 
+  <!-- 元数据只有源生成这一个来源：本项目自己写的实体样例同样要挂生成器，
+       否则它们在运行期一律被注册表以"不在生成事实册里"拒掉。 -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\QuickSql.Generators\QuickSql.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
   <ItemGroup>
     <!-- 虚谷那一份驱动：把厂商交付物（src/QuickSql.Providers.Xugu/Driver/，本仓库只存字节、编译期不引用）
          Link 到输出目录的 drivers/ 下 —— 这正是"信创现场把 DLL 丢进 drivers/"那一手的仓库内复刻，

@@ -24,7 +24,7 @@ public sealed class StructureSyncTests
     [Table("QUICKSQL_SHAPE")]
     [Description("形状表")]
     [Index("Title")]
-    sealed class Shape
+    internal sealed class Shape
     {
         public int Id { get; set; }
 
@@ -44,7 +44,7 @@ public sealed class StructureSyncTests
 
     /// <summary>契约里一个字备注都没写的实体：它专门盯"null 不等于要求清空"那一条。</summary>
     [Table("QUICKSQL_PLAIN")]
-    sealed class Plain
+    internal sealed class Plain
     {
         public int Id { get; set; }
 
@@ -54,7 +54,7 @@ public sealed class StructureSyncTests
     /// <summary>默认值那一格的靶子：NOT NULL 整型与可空字符串各一列（System.ComponentModel 的
     /// <c>[DefaultValue]</c> —— 与反射侧同一颗注解，G1 侧同形）。只归本册的默认值两颗用例写。</summary>
     [Table("QUICKSQL_DEFAULT_SHAPE")]
-    sealed class DefaultShape
+    internal sealed class DefaultShape
     {
         public int Id { get; set; }
 
@@ -80,13 +80,13 @@ public sealed class StructureSyncTests
     static readonly ISchemaReader MyReader = new MySqlSchemaReader();
 
     static EntityContract Contract<T>() where T : class
-        => new EntitySchemaRegistry(new ContractResolver(Sql)).Contract<T>();
+        => new GeneratedEntitySchemaRegistry(Sql).Contract<T>();
 
     static EntityContract PgContract<T>() where T : class
-        => new EntitySchemaRegistry(new ContractResolver(Pg)).Contract<T>();
+        => new GeneratedEntitySchemaRegistry(Pg).Contract<T>();
 
     static EntityContract MyContract<T>() where T : class
-        => new EntitySchemaRegistry(new ContractResolver(My)).Contract<T>();
+        => new GeneratedEntitySchemaRegistry(My).Contract<T>();
 
     // ── 归一：现形状读回来必须算"没变化" ────────────────────────────────
 

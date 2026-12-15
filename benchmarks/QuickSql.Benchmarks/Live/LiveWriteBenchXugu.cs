@@ -157,7 +157,7 @@ sealed class XuguArms : IDisposable
             ConnectionString = cs,
             SchemaSync = SchemaSyncPolicy.Execute,
             ForceSchemaSync = true,
-        }, new GeneratedEntitySchemaRegistry(provider, QuickSqlGeneratedMetadata.TryGet));
+        }, new GeneratedEntitySchemaRegistry(provider));
         _ = quickSql.Select<WideRow>();
         quickSql.SyncStructureAsync().GetAwaiter().GetResult();
 

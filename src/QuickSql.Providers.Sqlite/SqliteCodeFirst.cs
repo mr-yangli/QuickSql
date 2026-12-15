@@ -94,7 +94,7 @@ public sealed class SqliteCodeFirst(SqliteTypes types) : ICodeFirstDialect
         if (!stored.NullableInStore && column.DefaultValue is null)
             throw new QuickSqlException(
                 $"SQLite 不能往已有表加非空列（{column.ColumnName}）：库里那一格需要一个"
-                    + "非 NULL 的默认值来填已有行，而这一列没有配默认值（Fluent HasDefaultValue / [DefaultValue]；313 ∶ 2811 报 "
+                    + "非 NULL 的默认值来填已有行，而这一列没有配默认值（[DefaultValue]；313 ∶ 2811 报 "
                     + "Cannot add a NOT NULL column with default value NULL ∶ 同一条语句带 DEFAULT 0 就成立，实测 3010）。"
                     + "今天请先以可空列加上、再回填、约束那一格在这一族改不回去。"
             );

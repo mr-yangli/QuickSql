@@ -1,5 +1,4 @@
 using QuickSql;
-using QuickSql.Generated;
 using QuickSql.Metadata;
 using QuickSql.Providers;
 using QuickSql.Schema;
@@ -14,8 +13,7 @@ namespace QuickSql.Tests.Dialects;
 /// "这一列明确不要上限"，同样不吃默认；<b>点名了存储型</b>的列也不吃——那一列的形状已经由声明者
 /// 自己钉死，再塞一个契约宽度只会让写侧长度尺子拒掉列装得下的值。</para>
 ///
-/// <para>还钉两件容易在两条注册路径上分叉的事：一是不配这一格时形状与旧行为逐字相同（未声明仍落
-/// 大文本）；二是 G1（生成）与 G2（反射）对同一批列给出同一个宽度——收尾在
+/// <para>还钉一件：不配这一格时形状与旧行为逐字相同（未声明仍落大文本）。收尾在
 /// <see cref="EntityContractFactory"/> 那一处只有一份实现，这一颗是对着它量的。全程离线，
 /// 碰驱动即红（<see cref="SqlServer.NoDriverFactory"/>）。</para></summary>
 public sealed class DefaultStringLengthTests
@@ -29,15 +27,6 @@ public sealed class DefaultStringLengthTests
             ConnectionString = SqlServer.OfflineConnectionString,
             DefaultStringLength = defaultStringLength,
         });
-
-    static QuickSqlOrm Generated(int? defaultStringLength = null)
-        => new(new QuickSqlOrmOptions
-        {
-            Provider = Provider,
-            ConnectionString = SqlServer.OfflineConnectionString,
-            DefaultStringLength = defaultStringLength,
-        }, new GeneratedEntitySchemaRegistry(Provider, QuickSqlGeneratedMetadata.TryGet,
-            defaultStringLength: defaultStringLength));
 
     static ColumnContract Column(IEntitySchemaRegistry schemas, string member)
         => schemas.Contract<WidthProbeRow>().Columns.Single(c => c.MemberName == member);
@@ -82,32 +71,10 @@ public sealed class DefaultStringLengthTests
     }
 
     [Fact]
-    public void Generated_and_reflected_paths_agree_on_every_state()
-    {
-        Assert.True(QuickSqlGeneratedMetadata.TryGet(typeof(WidthProbeRow), out _),
-            $"{nameof(WidthProbeRow)} 没有被 G1 覆盖：这一颗会退化成 G2 自己比自己。");
-
-        string[] members =
-        [
-            nameof(WidthProbeRow.Bare),
-            nameof(WidthProbeRow.Narrow),
-            nameof(WidthProbeRow.Unlimited),
-            nameof(WidthProbeRow.Named),
-        ];
-
-        foreach (var member in members)
-            Assert.Equal(Column(Orm(96).Schemas, member).MaxChars, Column(Generated(96).Schemas, member).MaxChars);
-
-        // 只比"两侧相等"不够：两条路一起退化也会通过，所以未声明那一格再钉一颗绝对值。
-        Assert.Equal(96, Column(Generated(96).Schemas, nameof(WidthProbeRow.Bare)).MaxChars);
-    }
-
-    [Fact]
     public void Non_positive_default_is_refused()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => Orm(0));
         Assert.Throws<ArgumentOutOfRangeException>(() => Orm(-1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => Generated(0));
     }
 
     /// <summary>宽度四态在<b>每一家</b>的存储型上各是什么样：契约那一半（96 / 32 / null / null）与

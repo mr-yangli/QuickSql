@@ -5,6 +5,7 @@ using QuickSql.Execution;
 using QuickSql.Materialization;
 using QuickSql.Metadata;
 using QuickSql.Query;
+using QuickSql.Schema;
 using QuickSql.Sql;
 using QuickSql.Sql.Ast;
 using QuickSql.Tracking;
@@ -28,27 +29,21 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
 
     LocalView<T>? _local;
 
-    /// <summary>构造只接线：根模型经注册表接口取契约（G1-only 实现静态干净），跟踪器懒建的反射档
-    /// 在 Tracker 属性口抑制（只在覆写 OnModelCreating 时才构建 G2 会话注册表）。
+    /// <summary>构造只接线：根模型经注册表接口取契约（生成事实在编译期算好），跟踪器懒建同样零反射零动态代码。
     /// 链式基类的类级税覆盖的是算子，不是构造——入口税由 DbContext.Set&lt;T&gt; 的干净声明承接。</summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026",
-        Justification = "构造零反射：RootEngine 经注册表接口取契约；Tracker 懒建的反射档已在属性口抑制。基类类级 RUC 覆盖算子，不覆盖构造。")]
+        Justification = "构造零反射：RootEngine 经注册表接口取契约，Tracker 懒建只接线。基类类级 RUC 覆盖算子，不覆盖构造。")]
     [UnconditionalSuppressMessage("AOT", "IL3050",
-        Justification = "同上：构造不产生动态代码。G2 会话注册表只在覆写 OnModelCreating 时构建（Fluent 档，AOT 档不覆写）。")]
+        Justification = "同上：构造不产生动态代码。")]
     internal DbSet(DbContext context)
-        : base(context.Orm.RootEngine(typeof(T), context.Tracker, context.Gate, context.ModelSchemas))
+        : base(context.Orm.RootEngine(typeof(T), context.Tracker, context.Gate))
     {
         _tracker = context.Tracker.For<T>();
         _session = context.Tracker;
-        // 会话级模型覆写：Load/ThenInclude 那几条按子型现取契约的路改问同一份，
-        // 否则主查询按覆写模型、补载按组装根模型——半句人话两种模型，比全错更难查。
-        _contextSchemas = context.ModelSchemas;
     }
 
-    readonly Schema.IEntitySchemaRegistry? _contextSchemas;
-
-    /// <summary>补载那条路用的注册表：覆写在场用覆写，缺席用组装根的。</summary>
-    Schema.IEntitySchemaRegistry SchemasForLoad => _contextSchemas ?? Engine.Orm.Schemas;
+    /// <summary>补载那条路用的注册表：组装根的那一份。</summary>
+    Schema.IEntitySchemaRegistry SchemasForLoad => Engine.Orm.Schemas;
 
     /// <summary>会话里已跟踪实例的内存视图。只反映本会话见过的实体，不等于库里有什么；
     /// 每次枚举取当时那一份，枚举中途 Remove 不炸，但也看不到自己刚删的那一步
@@ -59,13 +54,13 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
     /// 子实体拿回来，再按 FK↔PK 缝到父实体的导航属性上。引用导航与集合导航都走这一颗口，
     /// 分岔判据是导航属性的 CLR 型是不是 IEnumerable。不静默返回 this 而真发 SQL：
     /// "调了 Load 就以为导航有值"是最难查的假象。</summary>
-    [RequiresUnreferencedCode("Load 的导航写口/集合绑定在 G1 无生成委托时退回 MemberAccessors；键读已迁列序读口。")]
-    [RequiresDynamicCode("Load 退路的委托是编译出来的（集合绑定含 MakeGeneric）；G1 生成委托与键读零动态代码。")]
+    [RequiresUnreferencedCode("Load 的导航写口/集合绑定没有生成委托时退回 MemberAccessors；键读已迁列序读口。")]
+    [RequiresDynamicCode("Load 退路的委托是编译出来的（集合绑定含 MakeGeneric）；生成的委托与键读零动态代码。")]
     public ITrackedSet<T> Load<TProp>(Expression<Func<T, TProp>> navigation)
         => LoadAsync<TProp>(navigation, default).GetAwaiter().GetResult();
 
-    [RequiresUnreferencedCode("Load 的导航写口/集合绑定在 G1 无生成委托时退回 MemberAccessors；键读已迁列序读口。")]
-    [RequiresDynamicCode("Load 退路的委托是编译出来的（集合绑定含 MakeGeneric）；G1 生成委托与键读零动态代码。")]
+    [RequiresUnreferencedCode("Load 的导航写口/集合绑定没有生成委托时退回 MemberAccessors；键读已迁列序读口。")]
+    [RequiresDynamicCode("Load 退路的委托是编译出来的（集合绑定含 MakeGeneric）；生成的委托与键读零动态代码。")]
     async Task<ITrackedSet<T>> LoadAsync<TProp>(Expression<Func<T, TProp>> navigation, CancellationToken ct)
     {
         // 补载不经七个执行口（它直接走 QueryInBatchesAsync），所以在这里自己进闸——
@@ -82,8 +77,8 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
         }
     }
 
-    [RequiresUnreferencedCode("Load 的导航写口/集合绑定在 G1 无生成委托时退回 MemberAccessors；键读已迁列序读口。")]
-    [RequiresDynamicCode("Load 退路的委托是编译出来的（集合绑定含 MakeGeneric）；G1 生成委托与键读零动态代码。")]
+    [RequiresUnreferencedCode("Load 的导航写口/集合绑定没有生成委托时退回 MemberAccessors；键读已迁列序读口。")]
+    [RequiresDynamicCode("Load 退路的委托是编译出来的（集合绑定含 MakeGeneric）；生成的委托与键读零动态代码。")]
     async Task<ITrackedSet<T>> LoadCore<TProp>(Expression<Func<T, TProp>> navigation, CancellationToken ct)
     {
         var memberName = ExtractMemberName(navigation.Body);
@@ -111,8 +106,8 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
 
     /// <summary>引用导航补载（如 Load(o => o.Customer)）：父端有 FK 列指向目标 PK。
     /// 收集所有父实体的 FK 值 → 查目标表 WHERE PK IN (...) → 按 PK 索引 → 缝回父实体。</summary>
-    [RequiresUnreferencedCode("Load 的导航写口/集合绑定在 G1 无生成委托时退回 MemberAccessors；键读已迁列序读口。")]
-    [RequiresDynamicCode("Load 退路的委托是编译出来的（集合绑定含 MakeGeneric）；G1 生成委托与键读零动态代码。")]
+    [RequiresUnreferencedCode("Load 的导航写口/集合绑定没有生成委托时退回 MemberAccessors；键读已迁列序读口。")]
+    [RequiresDynamicCode("Load 退路的委托是编译出来的（集合绑定含 MakeGeneric）；生成的委托与键读零动态代码。")]
     async Task LoadReferenceNavigationAsync(
         IReadOnlyList<T> parents, EntityContract parentContract,
         string memberName, Type targetType, CancellationToken ct)
@@ -159,7 +154,7 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
 
         var pkReads = ColumnReaders.For(SchemasForLoad, targetContract, targetPkColumns);
 
-        // 缝回父实体那一格：G1 关系带生成写口，G2/不可写导航退回启动期编译委托，每行只调用。
+        // 缝回父实体那一格：关系带生成写口，不带生成写口的导航退回启动期编译委托，每行只调用。
         var setNavigation = relationship.NavigationWriter ?? MemberAccessors.Setter(
             parentContract.ClrType, memberName,
             $"实体 {parentContract.ClrType.Name} 上没有名为 {memberName} 的引用导航属性，无法把补载的实体缝回父实体。",
@@ -183,8 +178,8 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
 
     /// <summary>集合导航补载（如 Load(c => c.Orders)）：子端有 FK 列指向父端 PK。
     /// 收集所有父实体的 PK 值 → 查子表 WHERE FK IN (...) → 按 FK 分组 → 缝回父实体的集合属性。</summary>
-    [RequiresUnreferencedCode("Load 的导航写口/集合绑定在 G1 无生成委托时退回 MemberAccessors；键读已迁列序读口。")]
-    [RequiresDynamicCode("Load 退路的委托是编译出来的（集合绑定含 MakeGeneric）；G1 生成委托与键读零动态代码。")]
+    [RequiresUnreferencedCode("Load 的导航写口/集合绑定没有生成委托时退回 MemberAccessors；键读已迁列序读口。")]
+    [RequiresDynamicCode("Load 退路的委托是编译出来的（集合绑定含 MakeGeneric）；生成的委托与键读零动态代码。")]
     async Task LoadCollectionNavigationAsync(
         IReadOnlyList<T> parents, EntityContract parentContract,
         string memberName, Type childType, CancellationToken ct)
@@ -245,7 +240,7 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
         }
 
         // 缝回集合导航：建一次四把委托（读、写、追加、造表），每行只调用。
-        // G1 集合边带生成委托时走零反射构造（AOT 干净），否则退回 MemberAccessors 的启动期编译委托。
+        // 集合边带生成委托时走零反射构造（AOT 干净），否则退回 MemberAccessors 的启动期编译委托。
         var nav = MemberAccessors.BindCollection(
             parentContract, memberName, childType,
             $"实体 {parentContract.ClrType.Name} 上没有名为 {memberName} 的集合导航属性，无法把补载的子实体缝回父实体。");
@@ -333,7 +328,7 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
             }
         }
 
-        if (ContractResolver.ResolveDeclaredFkColumns(parentContract, childContract, memberName) is { } declaredColumns)
+        if (DeclaredForeignKeys.ResolveDeclaredFkColumns(parentContract, childContract, memberName) is { } declaredColumns)
             return declaredColumns;
 
         var parentTypeName = parentContract.ClrType.Name;
@@ -459,7 +454,7 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
     // ── Find / Refresh ──────────────────────────────────────
 
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "按主键查库的谓词由契约直接构造（零反射）；执行出口的物化分派税在 QueryEngine.Reader/Rows 口。ITrackedSet 是干净接口，方法级标注会触发 IL2046。")]
-    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "同上：DTO 装配的动态代码税在物化分派口；实体档（G1-only）零动态代码。")]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "同上：DTO 装配的动态代码税在物化分派口；实体档零动态代码。")]
     public T? Find(params object?[] primaryKeyValues)
         => FindAsync(default, primaryKeyValues).GetAwaiter().GetResult();
 
@@ -485,7 +480,7 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
     }
 
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "重读的谓词由契约直接构造、回填走 schema 读写口（零反射）；执行出口的物化分派税在 QueryEngine.Reader/Rows 口。ITrackedSet 是干净接口。")]
-    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "同上：DTO 装配的动态代码税在物化分派口；实体档（G1-only）零动态代码。")]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "同上：DTO 装配的动态代码税在物化分派口；实体档零动态代码。")]
     public void Refresh(T entity)
         => RefreshAsync(entity, default).GetAwaiter().GetResult();
 

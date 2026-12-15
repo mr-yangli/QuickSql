@@ -1,10 +1,10 @@
-using System.Data;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
-using DaSchema = System.ComponentModel.DataAnnotations.Schema;
+using System.ComponentModel.DataAnnotations.Schema;
+using System.Data;
 using System.Text;
+using DaSchema = System.ComponentModel.DataAnnotations.Schema;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Providers.TDengine;
 using QuickSql.Query;
@@ -56,27 +56,34 @@ public sealed class TDengineDialectTests
         });
 
     /// <summary>ddl-qualified 那一格的组装根：本家没有默认 public 那颗兜底 —— <see cref="TableInfo.Schema"/>
-    /// 为 null 时读侧按 <c>DATABASE()</c> 问。这一档的"表放在场外的 database"由
-    /// <see cref="ModelConfiguration"/> 自建（与 ClickHouse 册 <c>ormWithSchema</c> 同一写法；
-    /// 实体用 <see cref="ProbeMeter"/> —— SessionToken 首列不是 TIMESTAMP，在这一家建不出表）。</summary>
+    /// 为 null 时读侧按 <c>DATABASE()</c> 问。这一档的"表放在场外的 database"写在
+    /// <see cref="AppProbeMeter"/> 的 [Table] 上（与 ClickHouse 册 <c>ormWithSchema</c> 同一写法；
+    /// 不用 SessionToken —— 它首列不是 TIMESTAMP，在这一家建不出表）。</summary>
     static QuickSqlOrm ormWithSchema()
-    {
-        var model = new ModelConfiguration();
+        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString });
 
-        model.Entity<ProbeMeter>().ToTable("QuickSqlMeter", "app");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
-    }
-
-    // ── 夹具（G2 反射解析那一侧，名字故意不入 TestInfra 全家福 —— 与 ClickHouse 册 ProbeClick 同一立场）──
+    // ── 夹具（名字故意不入 TestInfra 全家福 —— 与 ClickHouse 册 ProbeClick 同一立场；表名照类名）──
 
     /// <summary>本家合法形状的样板：首列 DateTime 声明为主键（[Key]），本家的隐含事实（首列 TIMESTAMP
     /// 系统自动设为主键）在契约侧就长这一形。表注释挂类头（[Description]），表注释那半能读回
     ///（INS_TABLES.table_comment）、能发（TryEmitTableComment），列注释没有这一格。</summary>
     [Description("电表读数表，probe 夹具一颗")]
-    sealed class ProbeMeter
+    [Table("ProbeMeter")]
+    internal sealed class ProbeMeter
+    {
+        [Key]
+        public DateTime Ts { get; set; }
+
+        public double Current { get; set; }
+
+        public string? Note { get; set; }
+
+        public int Voltage { get; set; }
+    }
+
+    /// <summary>带 database 的 ProbeMeter：ddl-qualified 那一格的靶子，成员逐个对位，只多一个模式名。</summary>
+    [Table("QuickSqlMeter", Schema = "app")]
+    internal sealed class AppProbeMeter
     {
         [Key]
         public DateTime Ts { get; set; }
@@ -90,7 +97,8 @@ public sealed class TDengineDialectTests
 
     /// <summary>无主键那一形：insert-only 日志表的合法形状（首列时间戳仍然必须，写路径要主键的
     /// 地方内核本来就拒）。</summary>
-    sealed class ProbeLog
+    [Table("ProbeLog")]
+    internal sealed class ProbeLog
     {
         public DateTime Ts { get; set; }
 
@@ -98,7 +106,8 @@ public sealed class TDengineDialectTests
     }
 
     /// <summary>复合主键那一形：两条 [Key]，在本家没有落点。</summary>
-    sealed class ProbeCompositeKey
+    [Table("ProbeCompositeKey")]
+    internal sealed class ProbeCompositeKey
     {
         [Key]
         public DateTime Ts { get; set; }
@@ -108,7 +117,8 @@ public sealed class TDengineDialectTests
     }
 
     /// <summary>主键不在首列那一形：键点在第二颗成员上，与本家的隐含事实错位。</summary>
-    sealed class ProbeMisplacedKey
+    [Table("ProbeMisplacedKey")]
+    internal sealed class ProbeMisplacedKey
     {
         public DateTime Ts { get; set; }
 
@@ -117,7 +127,8 @@ public sealed class TDengineDialectTests
     }
 
     /// <summary>int Id 血统那一形：首列整型、且被 Id 命名约定点成自增主键 —— 本家建不出表的那一类。</summary>
-    sealed class ProbeIntId
+    [Table("ProbeIntId")]
+    internal sealed class ProbeIntId
     {
         public int Id { get; set; }
 
@@ -271,7 +282,7 @@ public sealed class TDengineDialectTests
     [Fact]
     public void An_explicit_database_qualifies_the_table_exactly_as_the_contract_writes_it()
     {
-        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<ProbeMeter>()));
+        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<AppProbeMeter>()));
 
         Verify("ddl-qualified", sql);
 
@@ -353,8 +364,8 @@ public sealed class TDengineDialectTests
     [Fact]
     public void An_identity_column_is_refused_at_the_emission_point()
     {
-        // identity 那一格的拒收面在发射点：契约里手工带一颗 IsIdentity 列（G2 的自增约定只认整型主键，
-        // 本册夹具走不到那颗路），EmitCreateTable 的 Definition 在那一列当场红。
+        // identity 那一格的拒收面在发射点：契约里手工带一颗 IsIdentity 列（生成的契约只认整型主键的自增约定，
+        // 本册夹具没有整型主键，走不到那颗路），EmitCreateTable 的 Definition 在那一列当场红。
         var contract = orm().Schemas.Contract<ProbeMeter>();
         var columns = contract.Columns.ToArray();
 
@@ -670,7 +681,8 @@ public sealed class TDengineDialectTests
     /// 两侧管线同一句）。模板在插入时用行内 TAG 值填空，占位符落到数据列上就是
     /// "值每行都在变而子表名只能有一个"的语义错。</summary>
     [TDengineStable(Subtable = "meters_{missing}")]
-    sealed class ProbeBadTemplate
+    [Table("ProbeBadTemplate")]
+    internal sealed class ProbeBadTemplate
     {
         [Key]
         public DateTime Ts { get; set; }
@@ -681,7 +693,8 @@ public sealed class TDengineDialectTests
 
     /// <summary>DECIMAL 的 TAG：厂商明文"仅支持普通列、暂不支持标签列"，发射点红。</summary>
     [TDengineStable]
-    sealed class ProbeDecimalTag
+    [Table("ProbeDecimalTag")]
+    internal sealed class ProbeDecimalTag
     {
         [Key]
         public DateTime Ts { get; set; }
@@ -692,7 +705,8 @@ public sealed class TDengineDialectTests
 
     /// <summary>一颗 TAG 都没有：稳定表至少要一颗 TAG（厂商硬性事实），契约期红。</summary>
     [TDengineStable]
-    sealed class ProbeStableNoTags
+    [Table("ProbeStableNoTags")]
+    internal sealed class ProbeStableNoTags
     {
         [Key]
         public DateTime Ts { get; set; }
@@ -704,7 +718,7 @@ public sealed class TDengineDialectTests
     [DaSchema.Table("QuickSqlSplitStable_{year}{month}")]
     [SplitTable(SplitKind.Month, nameof(Ts))]
     [TDengineStable(Subtable = "QuickSqlSplitStable_{device}")]
-    sealed class ProbeSplitStable
+    internal sealed class ProbeSplitStable
     {
         [Key]
         public DateTime Ts { get; set; }
@@ -715,7 +729,8 @@ public sealed class TDengineDialectTests
 
     /// <summary>没声明 Subtable 模板：DDL 与查询面照常，插入面没有子表名的来路，发射点指路。</summary>
     [TDengineStable]
-    sealed class ProbeStableNoTemplate
+    [Table("ProbeStableNoTemplate")]
+    internal sealed class ProbeStableNoTemplate
     {
         [Key]
         public DateTime Ts { get; set; }

@@ -1,7 +1,6 @@
 using System.Data.Common;
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Providers.OracleBase;
 using QuickSql.Query;
@@ -51,20 +50,10 @@ public sealed class ShenTongDialectTests
     static QuickSqlOrm ormFor(IDbProvider provider)
         => new(new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString });
 
-    /// <summary>带模式的模型：与 <c>DamengDialectTests</c> 那一份同一手法（Fluent 覆写而不是新建实体）。
-    /// 这一格在 Oracle 血统量的不是"限定不折叠"而是"限定与折叠同口"（模式名 app 出来必须是 "APP"），
-    /// 而它对本家多带一层意思：契约写模式时产出的正是行 902 那颗"用户即模式"分岔之外的第二种形状（见
-    /// <see cref="The_named_fork_lands_outside_everything_the_provider_emits"/>）。</summary>
+    /// <summary>带模式的组装根：<see cref="AppOrder"/> 的 [Table] 上写了模式名，
+    /// 方言册那一格"带模式的表名怎么拼"只需要这一个事实。</summary>
     static QuickSqlOrm ormWithSchema(IDbProvider provider)
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().ToTable("QuickSqlOrder", "app");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(provider, model)));
-    }
+        => new(new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString });
 
     static Order row(int n) => new()
     {
@@ -188,7 +177,7 @@ public sealed class ShenTongDialectTests
             "create table");
 
         AssertSameProvider(
-            p => Statement(w => p.CodeFirst.EmitCreateTable(w, ormWithSchema(p).Schemas.Contract<Order>()), p),
+            p => Statement(w => p.CodeFirst.EmitCreateTable(w, ormWithSchema(p).Schemas.Contract<AppOrder>()), p),
             "create table with explicit schema");
 
         AssertSameProvider(
@@ -358,7 +347,7 @@ public sealed class ShenTongDialectTests
 
         // 用户即模式的反面那半：契约<em>写了</em>模式时本族照写（限定与折叠同口，"app" 出成 "APP"）——
         // "用户即模式"不禁止限定，它只说裸名归谁。所以这颗分岔对两种产出都不构成覆写理由。
-        var qualified = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema(Provider).Schemas.Contract<Order>()));
+        var qualified = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema(Provider).Schemas.Contract<AppOrder>()));
 
         Checks.Has("CREATE TABLE \"APP\".\"QUICKSQLORDER\" (", qualified);
     }

@@ -1,0 +1,9 @@
+table = -.QuickSqlParcel comment=-
+split = -
+source = -
+stable = -
+primary = Id
+nav = (0)
+coll = (0)
+[0] Id clr=Int32 col=Id len=Char:-/-B unicode=True null=False spoken=True key=True identity=True conc=False prec=-/- store=INT comment=- origin=Convention: Id 命中 Id/{Entity}Id 形态
+[1] CrateId clr=Int32 col=CrateId len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=INT comment=- origin=Convention: QuickSqlParcel.CrateId ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列

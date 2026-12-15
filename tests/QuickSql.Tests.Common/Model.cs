@@ -505,3 +505,42 @@ public class WidthProbeRow
     [Column(TypeName = "nvarchar(max)")]
     public string? Named { get; set; }
 }
+
+/// <summary>带模式的订单：与 <see cref="Order"/> 的列逐个对位，只多一个模式名 —— 方言册那一格
+/// <c>ddl-qualified</c> 要的是"契约上写了一个模式名"这一个事实，表名照旧叫 QuickSqlOrder，
+/// 于是同一份黄金样本里除了限定符没有第二个变量。各自独立声明而不继承：元数据只有源生成这一个来源，
+/// 一个类型在进程里只有一份表名，"同一类型换一张表"在这里只能换一颗类型。</summary>
+[Table("QuickSqlOrder", Schema = "app")]
+[Index(nameof(CreatedAt))]
+public class AppOrder
+{
+    public int Id { get; set; }
+
+    [QuickColumn(Length = 64)]
+    public string? CustomerName { get; set; }
+
+    public int CustomerId { get; set; }
+
+    public decimal Amount { get; set; }
+
+    public OrderState State { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+
+    public DateTime? PaidAt { get; set; }
+
+    public string? Note { get; set; }
+}
+
+/// <summary>带模式的 <see cref="SessionToken"/>：ClickHouse 册那一格的靶子 —— 那一家的建表遇契约索引整格拒，
+/// 所以这一格不能换带索引的 <see cref="AppOrder"/>。</summary>
+[Table("QuickSqlSessionToken", Schema = "app")]
+public class AppSessionToken
+{
+    public Guid Id { get; set; }
+
+    [QuickColumn(Length = 64)]
+    public string? Value { get; set; }
+
+    public DateTime ExpiresAt { get; set; }
+}

@@ -4,6 +4,8 @@
 
 > **2026-11-09 rowversion 支持移除**：产品与测试一起删掉了 `ConcurrencyMode.RowVersion`、`ColumnContract.StoreFillsValue`、`OUTPUT/RETURNING` 回读并发列那条路，以及 SQL Server 的 rowversion 映射。并发令牌只剩两族：整型 `Version`（ORM 在 `SET` 里 +1）与 `AppSetsValue`（应用给新值）。下面历史条目中涉及 `rowversion` / `StoreFillsValue` / “值归库给”的，一律以本条为准，代码里已不再走那条路。
 
+> **2026-12-13 G2 退场（未发布）**：反射兜底整条线已删除（`EntitySchemaRegistry` / `G1OnlyEntitySchemaRegistry` / `ReflectionEntitySchema` / `ContractResolver` / `ModelConfiguration`）。下面所有指向这些已删文件的「出处账」只记历史来路，不再描述当前行为；相关行为改由源生成器与 `GeneratedEntitySchemaRegistry` 承担（进程级 `GeneratedEntityRegistry` 由模块初始化器自登记，未命中抛 `NotSupportedException`，无反射兜底）。其中 `DbContext.OnModelCreating` 那条所记的 API **已移除**（连同 Fluent 配置 API、`QuickSqlOrmOptions.Model`、`AddQuickSqlOrmAotSafe`）；`QuickSql003` 已由 Info 升为 Error；校验只剩 `ContractOnly`/`Off`；有基类实体已支持。
+
 ## Metadata／ColumnContract（src/QuickSql.Abstractions/Metadata/ColumnContract.cs）
 
 - `NullabilityDeclared` 只摘写前必填校验（§10.6 的尺子），不改列形状——动形状要的是现库的列而不是一句推断；唯一落 false 的情形是 `#nullable disable` 或未带可空元数据的引用程序集（整份 ABP/DDD 框架代码天天在这一格上）。
@@ -145,7 +147,7 @@
 
 - `src/QuickSql.Core/Orchestration/DbContext.cs → _sets / SessionGate / ChangeTracker`：并发实测——共享会话的裸 Dictionary 并发首写被 MySQL 真库上的 ThreadConcurrencyPathTests 当场抓到（Operations that change non-concurrent collections must have exclusive access）；EF Core 的集缓存（IDbSetCache）同一档也是并发字典（对照记录）。
 - `src/QuickSql.Core/Orchestration/DbContext.cs → Gate / SessionGate`：落地前实测读数（SQL Server LocalDB，各循环十遍）——并发读 6/10 在 DetectChanges 炸 NRE、4/10 静默；并发写 10/10 把 2 行双倍落成 4 行，全程无异常。最后那格比崩溃危险一个量级，只有对账才看得见。EF Core 同款两句实话：尽力检测、抓到即拒。
-- `src/QuickSql.Core/Orchestration/DbContext.cs → OnModelCreating`：已知边界（记 §14）——结构同步走组装根那份注册表，覆写模型里新配的实体不在它的清单上；要同步它们就得把实体也喂给 orm 级 Contract〈T〉，或等这一格单独立账。
+- `src/QuickSql.Core/Orchestration/DbContext.cs → OnModelCreating`（**API 已移除**，以下为历史账）：已知边界（记 §14）——结构同步走组装根那份注册表，覆写模型里新配的实体不在它的清单上；要同步它们就得把实体也喂给 orm 级 Contract〈T〉，或等这一格单独立账。
 - `src/QuickSql.Core/Orchestration/DbContext.cs → AddRange`：不是无痕降级但也没有回滚——同键冲突抛出时批次是半成品，已收进会话的那几只不退回。
 - `src/QuickSql.Core/Orchestration/DbContext.cs → DisposeAsync`：历史账——"这个方法不能是 async"是示例第一跑撞出来的：async 方法里哪怕第一个 await 之前赋值 AsyncLocal 也只活在它自己的副本上，调用方那条流从此一直留着"写过"的戳子，读写分离静默失效且绿得看不出来。
 - `src/QuickSql.Core/Orchestration/QuickSqlOrm.cs → SchemaSyncColumns / SchemaSyncDropIndexes`：决策记录（2026-10-06 用户当面定的）——"改了表备注、小数长度、索引那些都要同步"（列级档默认开）；"补一列与删一条索引不是一个风险档"（删索引默认关）。

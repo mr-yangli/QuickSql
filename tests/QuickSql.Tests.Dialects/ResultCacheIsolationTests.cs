@@ -4,7 +4,6 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using QuickSql.Aop;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Query;
 using QuickSql.Schema;
@@ -198,8 +197,7 @@ public sealed class ResultCacheIsolationTests
         var cache = new RecordingCache();
         var probe = new ReadProbe();
         var firstOrm = BuildOrm(cache, probe);
-        var reflected = new EntitySchemaRegistry(new ContractResolver(SqlServer.Provider(SqlServer.NoDriverFactory.Instance)));
-        var secondOrm = BuildOrm(cache, probe, schemas: new ContractOverrideRegistry(reflected, typeof(Order), contract =>
+        var secondOrm = BuildOrm(cache, probe, schemas: new ContractOverrideRegistry(SqlServer.Orm().Schemas, typeof(Order), contract =>
         {
             var relationships = contract.Relationships.Select(relationship => relationship.MemberName == "Customer"
                 ? relationship with { MemberNames = ["State"], ColumnNames = ["State"] }
@@ -224,8 +222,8 @@ public sealed class ResultCacheIsolationTests
     {
         var cache = new RecordingCache();
         var probe = new ReadProbe();
-        var firstOrm = BuildOrm(cache, probe, model: CustomerTable("QuickSqlCustomer"));
-        var secondOrm = BuildOrm(cache, probe, model: CustomerTable("QuickSqlCustomerArchive"));
+        var firstOrm = BuildOrm(cache, probe);
+        var secondOrm = BuildOrm(cache, probe, schemas: Retargeted(typeof(Customer), "QuickSqlCustomerArchive"));
 
         await firstOrm.Select<Order>().Include(o => o.Customer).AsSplitQuery()
             .WithCache("split-target-table", TimeSpan.FromMinutes(1)).ToListAsync(TestContext.Current.CancellationToken);
@@ -243,12 +241,8 @@ public sealed class ResultCacheIsolationTests
     {
         var cache = new RecordingCache();
         var probe = new ReadProbe();
-        var firstModel = new ModelConfiguration();
-        var secondModel = new ModelConfiguration();
-        firstModel.Entity<ShelfSlot>().ToTable("QuickSqlShelfSlot");
-        secondModel.Entity<ShelfSlot>().ToTable("QuickSqlShelfSlotArchive");
-        var firstOrm = BuildOrm(cache, probe, model: firstModel);
-        var secondOrm = BuildOrm(cache, probe, model: secondModel);
+        var firstOrm = BuildOrm(cache, probe);
+        var secondOrm = BuildOrm(cache, probe, schemas: Retargeted(typeof(ShelfSlot), "QuickSqlShelfSlotArchive"));
 
         await firstOrm.Select<Rack>().IncludeMany(r => r.Slots!)
             .WithCache("include-many-child-table", TimeSpan.FromMinutes(1)).ToListAsync(TestContext.Current.CancellationToken);
@@ -332,25 +326,25 @@ public sealed class ResultCacheIsolationTests
     }
 
     static QuickSqlOrm BuildOrm(RecordingCache cache, ReadProbe probe, string? connectionString = null,
-        ModelConfiguration? model = null, IEntitySchemaRegistry? schemas = null)
+        IEntitySchemaRegistry? schemas = null)
     {
         var options = new QuickSqlOrmOptions
         {
             Provider = new ProbeProvider(SqlServer.Provider(SqlServer.NoDriverFactory.Instance), probe),
             ConnectionString = connectionString ?? SqlServer.OfflineConnectionString,
-            Model = model,
             Aop = new QuickSqlAop { Cache = cache },
         };
 
         return schemas is null ? new QuickSqlOrm(options) : new QuickSqlOrm(options, schemas);
     }
 
-    static ModelConfiguration CustomerTable(string name)
-    {
-        var model = new ModelConfiguration();
-        model.Entity<Customer>().ToTable(name);
-        return model;
-    }
+    /// <summary>同一颗实体类型换一张表。共享缓存要把"映射到了哪张表"算进键里，而元数据只有源生成这一个来源
+    /// （一个类型在进程里只有一份表名），所以"同一类型两张表"今天的形状是一颗包着注册表的装饰 ——
+    /// 多租户按租户分表那一类用法走的就是它。</summary>
+    static IEntitySchemaRegistry Retargeted(Type entity, string table)
+        => new ContractOverrideRegistry(SqlServer.Orm().Schemas, entity, contract =>
+            new EntityContract(contract.ClrType, contract.Table with { Name = table }, contract.Columns, contract.Indexes,
+                contract.Relationships, contract.Collections, contract.SkipIndexes, contract.Stable));
 
     public sealed class CacheContext(QuickSqlOrm orm) : DbContext(orm);
 

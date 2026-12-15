@@ -1,0 +1,10 @@
+table = -.QuickSqlBoard comment=-
+split = -
+source = -
+stable = -
+primary = Id
+nav = (0)
+coll = (1)
+[0] Id clr=Int32 col=Id len=Char:-/-B unicode=True null=False spoken=True key=True identity=True conc=False prec=-/- store=INT comment=- origin=Convention: Id 命中 Id/{Entity}Id 形态
+[1] Title clr=String col=Title len=Char:32/64B unicode=True null=True spoken=True key=False identity=False conc=False prec=-/- store=NVARCHAR(32) comment=- origin=Convention: QuickSqlBoard.Title ← 约定：属性名; 长度 ← [QuickColumn(Length=32)]; 可空 ← C# 可空 ⇒ 可空列
+coll Cards → QuickSql.TestInfra.Card fk=() cascade=False origin=Convention: 集合导航：Cards ⇒ Card

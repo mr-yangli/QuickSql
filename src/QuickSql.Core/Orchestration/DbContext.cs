@@ -1,12 +1,10 @@
 using QuickSql.Execution;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Schema;
 using QuickSql.Tracking;
 using QuickSql.Write;
 using System.Collections.Concurrent;
 using System.Data.Common;
-using System.Reflection;
 using System.Diagnostics.CodeAnalysis;
 
 namespace QuickSql;
@@ -76,32 +74,18 @@ public class DbContext : IAsyncDisposable, IDisposable
     /// <summary>内核自己那一份（DbSet 要的是它，而公开口只能看见抽象门面）。两个名字指同一个对象，
     /// db.Set〈Order〉().Local 与 db.ChangeTracker.Entries() 说的必然是同一份会话状态——
     /// 要是各拿一份，身份映射就变成两份要互相同步的账。</summary>
-    internal ChangeTracker Tracker
-    {
-        // RUC/RDC 挂在 EnsureTracker 上（特性上不了属性访问器）。
-        [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "EnsureTracker 的反射档只在覆写 OnModelCreating 时构建 G2 会话注册表（Fluent 档）；未覆写的上下文走组装根注册表（AOT 档为 G1-only），跟踪器构建本身零反射。覆写判定的 IL2075 已在 EnsureModel 内抑制。")]
-        [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "同上：G2 会话注册表的编译只在覆写 OnModelCreating 时发生；AOT 档不覆写（Fluent 不可用），跟踪器构建不产生动态代码。")]
-        get => EnsureTracker();
-    }
+    internal ChangeTracker Tracker => EnsureTracker();
 
-    [RequiresUnreferencedCode("懒建时按 Type 反射判覆写并构建会话注册表（G2）。")]
-    [RequiresDynamicCode("懒建时编译会话注册表的读写委托（G2）。")]
     ChangeTracker EnsureTracker()
     {
         lock (_trackerGate)
         {
-            if (_tracker is null)
-            {
-                if (!HasOrm)
-                    throw new QuickSqlException(
-                        "会话还没有接入组装根：跟踪裁判随组装根一起建（主构造那一档在构造时，先建后接那一档在 UseOrm 那一刻）。");
-
-                // 懒建：覆写了模型钩子的上下文要先把会话注册表备好，跟踪器才带得上它——
-                // 钩子只能在构造之外调（基类构造里虚调派生成员，派生的字段还没初始化）。
-                _tracker = EnsureModel() is { } schemas
-                    ? new ChangeTracker(Orm, schemas)
-                    : new ChangeTracker(Orm);
-            }
+            // 懒建：主构造那一档在构造函数里就接了组装根，而跟踪裁判要用到派生类已经初始化好的状态，
+            // 所以留到第一次真正需要它的时候（首次 Set/Add）再建。构建本身零反射、零动态代码。
+            _tracker ??= HasOrm
+                ? new ChangeTracker(Orm)
+                : throw new QuickSqlException(
+                    "会话还没有接入组装根：跟踪裁判随组装根一起建（主构造那一档在构造时，先建后接那一档在 UseOrm 那一刻）。");
 
             return _tracker;
         }
@@ -123,81 +107,8 @@ public class DbContext : IAsyncDisposable, IDisposable
         set => Tracker.AutoDetectChangesEnabled = value;
     }
 
-    // ── 模型钩子 ────────────────────────
-
-    /// <summary>模型配置钩子（EF 同形）。派生类覆写它，用 ModelBuilder 配实体：表名/列名/长度/主键/自增/忽略/备注/默认值。
-    /// 覆写即整份模型：覆写之后这一只上下文走这里配出的那份 Fluent，组装根上的 orm 级 Model 不再参与；
-    /// 要全局默认就不覆写，配置按派生类型缓存。触发时机是第一次需要模型的那一刻（首次 Set/Add），不在构造里——
-    /// 基类构造里虚调派生成员，派生的字段还没初始化。mb 点过名的实体按 KnownEntityTypes 预登记进会话注册表。
-    /// 已知边界：结构同步走组装根那份注册表，覆写模型里新配的实体不在它的清单上——
-    /// 要同步它们就把实体也喂给 orm 级 Contract〈T〉。</summary>
-    protected virtual void OnModelCreating(ModelBuilder modelBuilder)
-    {
-    }
-
-    /// <summary>按派生类型缓存的模型配置（每类只跑一次 OnModelCreating；null = 没覆写）。
-    /// 配置本身与 provider 无关（Fluent 只写声明），所以缓存键只有上下文类型。</summary>
-    static readonly ConcurrentDictionary<Type, ModelConfiguration?> ContextModels = [];
-
-    /// <summary>本上下文（连同同类型的兄弟实例）那份模型注册表；没覆写钩子就是 null，
-    /// 全链照旧走组装根的注册表——覆写是少数派，那颗注册表税由用得上的人付。</summary>
-    internal Schema.IEntitySchemaRegistry? ModelSchemas { get; private set; }
-
-    bool _modelEnsured;
-
-    /// <summary>把模型钩子跑出来、备好会话注册表（幂等，首访那一次付钱）。
-    /// 交回的注册表给 ChangeTracker 与 DbSet 的根引擎穿线；null = 没覆写。</summary>
-    [RequiresUnreferencedCode("按 Type 反射判覆写并构建会话注册表（G2）。")]
-    [RequiresDynamicCode("会话注册表编译读写委托（G2）。")]
-    Schema.IEntitySchemaRegistry? EnsureModel()
-    {
-        // 覆写判定只问方法表（不摸实例）：找到的那颗 OnModelCreating 若还声明在基类，就是没覆写。
-        [UnconditionalSuppressMessage("Trimming", "IL2075",
-            Justification = "只按固定签名找 OnModelCreating 一颗；G2 路径已整体带 RUC。")]
-        static bool Overridden(Type contextType)
-            => contextType.GetMethod("OnModelCreating", BindingFlags.Instance | BindingFlags.NonPublic,
-                   [typeof(ModelBuilder)])!.DeclaringType != typeof(DbContext);
-
-
-        if (_modelEnsured)
-            return ModelSchemas;
-
-        var config = ContextModels.GetOrAdd(GetType(), _ =>
-        {
-            // 派生类没覆写就缓存 null（占住键）：覆写判定与钩子本身都只在首访这一次发生。
-            // 极端竞态下钩子可能跑两遍（GetOrAdd 工厂的重入语义），配置是纯声明、哪份赢都同形。
-            if (!Overridden(GetType()))
-                return null;
-
-            var builder = new ModelBuilder();
-
-            OnModelCreating(builder);
-
-            return builder.Configuration;
-        });
-
-        if (config is null)
-        {
-            _modelEnsured = true;
-            return null;
-        }
-
-        var schemas = new EntitySchemaRegistry(new ContractResolver(Orm.Provider, config,
-            Orm.EffectiveIntegralPrimaryKeyAutoIncrement, defaultStringLength: Orm.EffectiveDefaultStringLength));
-
-        // mb 点过名的实体预登记：结构同步与 Contract(type) 都按"摸过才算在册"记账。
-        foreach (var clrType in config.KnownEntityTypes)
-            schemas.Contract(clrType);
-
-        ModelSchemas = schemas;
-        _modelEnsured = true;
-
-        return schemas;
-    }
-
     /// <summary>某一类实体的会话入口。同一个类型在同一会话里是同一只对象，调两次共享的确实是同一份身份映射，
-    /// 而不是"共享但每次重新装一遍"。入口本身零反射零动态代码：契约经注册表接口取（G1-only 实现静态干净），
-    /// 跟踪器懒建的反射档只在覆写 OnModelCreating 时发生（Fluent 档，见 Tracker 属性口的抑制声明）。
+    /// 而不是"共享但每次重新装一遍"。入口本身零反射零动态代码：契约经注册表接口取（生成事实在编译期算好）。
     /// 写侧那几个便利方法同样没有标注，因为 Set〈T〉() 已经把契约取好了。</summary>
     public DbSet<T> Set<T>() where T : class
         => (DbSet<T>) _sets.GetOrAdd(typeof(T), _ =>

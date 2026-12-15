@@ -18,7 +18,7 @@ public sealed class SqlEmissionCacheTests
         var provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
         return new QuickSqlOrm(
             new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new G1OnlyEntitySchemaRegistry(provider, QuickSqlGeneratedMetadata.TryGet));
+            new GeneratedEntitySchemaRegistry(provider));
     }
 
     // ── ① 重复发射是纯重复劳动 ──────────────────────────────────────────

@@ -2,7 +2,6 @@ using System.Data;
 using System.Data.Common;
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Providers.DuckDb;
 using QuickSql.Providers.PostgreSqlBase;
@@ -55,15 +54,7 @@ public sealed class DuckDbDialectTests
         });
 
     static QuickSqlOrm ormWithSchema(IDbProvider provider)
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().ToTable("QuickSqlOrder", "app");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(provider, model)));
-    }
+        => new(new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString });
 
     static Order row(int n) => new()
     {
@@ -277,7 +268,7 @@ public sealed class DuckDbDialectTests
     [Fact]
     public void An_explicit_schema_qualifies_the_table_exactly_as_the_contract_writes_it()
     {
-        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema(Provider).Schemas.Contract<Order>()));
+        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema(Provider).Schemas.Contract<AppOrder>()));
 
         Verify("ddl-qualified", sql);
 

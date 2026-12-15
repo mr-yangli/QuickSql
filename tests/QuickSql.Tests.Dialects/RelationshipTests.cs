@@ -1,7 +1,6 @@
 using System.ComponentModel.DataAnnotations.Schema;
 using DaSchema = System.ComponentModel.DataAnnotations.Schema;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Schema;
 using QuickSql.TestInfra;
@@ -18,22 +17,22 @@ namespace QuickSql.Tests.Dialects;
 /// CodeFirst 今天不发约束文本，原因与代价记在 §14 未完项表）。本文件只钉得住<em>排序的判据与失败形状</em>：
 /// 环必须在碰到驱动之前就被拒，不然现场读到的是一句"连不上库"。</para>
 ///
-/// <para>负样本（外键指向未映射成员）住在本文件而不是 <c>QuickSql.Tests.Common</c>：那边挂着源生成器，
-/// 同样的形状会让编译直接红（<c>QuickSql004</c>），而「编译期负样本没有断言口」是 §14 里的另一格。</para></summary>
+/// <para><b>负样本不在这里</b>：本项目如今也挂着源生成器，外键指向未映射成员那种形状会让编译直接红
+/// （<c>QuickSql004</c>），所以它以源文本的形式住在 <see cref="GeneratorDiagnosticTests"/> 里 ——
+/// 那一册同时拿手拼的事实走一遍运行期收尾，钉住两处话术逐字相同。</para></summary>
 public sealed class RelationshipTests
 {
     static readonly IDbProvider Provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
 
-    static IEntitySchemaRegistry Reflected(ModelConfiguration? model = null)
-        => new EntitySchemaRegistry(new ContractResolver(Provider, model));
+    static IEntitySchemaRegistry Registry() => SqlServer.Orm().Schemas;
 
-    static QuickSqlOrm Offline(ModelConfiguration? model = null)
-        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = "offline://no-driver" }, Reflected(model));
+    static QuickSqlOrm Offline()
+        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = "offline://no-driver" });
 
     [Fact]
     public void An_explicit_ForeignKey_names_the_members_and_overrides_the_convention()
     {
-        var contract = Reflected().Contract<ExplicitFk>();
+        var contract = Registry().Contract<ExplicitFk>();
 
         // [ForeignKey] 里写的是成员名，契约里同时留着成员名与换算出来的列名（§10.3 那份边）。
         var edge = Assert.Single(contract.Relationships);
@@ -49,7 +48,7 @@ public sealed class RelationshipTests
     [Fact]
     public void A_composite_ForeignKey_keeps_its_members_in_declaration_order()
     {
-        var edge = Assert.Single(Reflected().Contract<CompositeFk>().Relationships);
+        var edge = Assert.Single(Registry().Contract<CompositeFk>().Relationships);
 
         // 复合外键<em>不是</em>两条边：一行的父子关系是一件事，拆开就排不出"两端都就位"那一刻（§8.2）。
         Assert.Equal(["OrderId", "Sku"], edge.MemberNames);
@@ -57,28 +56,17 @@ public sealed class RelationshipTests
     }
 
     [Fact]
-    public void A_foreign_key_naming_an_unmapped_member_is_refused_at_startup_not_dropped()
-    {
-        var raised = Checks.Raised<QuickSqlException>(() => Reflected().Contract<BadFk>());
-
-        // 静默丢掉一根边 = SaveChanges 少排一次序 = 库里那句外键约束替我们把错误挪到最贵的时刻。
-        // G1 侧同一个判据是编译期的 QuickSql004（§10.2 两侧对得上）。
-        Assert.Contains("引用导航 Partner 引用了未映射的属性 Nobody", raised.Message, StringComparison.Ordinal);
-        Assert.Contains("[NotMapped]", raised.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void A_column_named_like_a_foreign_key_is_not_an_edge_without_a_navigation()
     {
         // 反向判据：光凭列名推依赖会把"这张表其实和被引用表无关"（列名撞车、NoSQL 式冗余列）判成环。
-        // Order 自己那一格（CustomerId 有列、Customer 有导航）由 §13.11 的对拍钉着，这里钉的是"只有列"这一种。
-        Assert.Empty(Reflected().Contract<TwoKeys>().Relationships);
+        // Order 自己那一格（CustomerId 有列、Customer 有导航）由黄金契约钉着，这里钉的是"只有列"这一种。
+        Assert.Empty(Registry().Contract<TwoKeys>().Relationships);
     }
 
     [Fact]
     public void A_self_reference_is_not_an_edge()
     {
-        var contract = Reflected().Contract<SelfRef>();
+        var contract = Registry().Contract<SelfRef>();
 
         // 边<em>在</em>契约里（Manager ⇒ ManagerId 是声明过的事实），但排序时不算边：
         // 同一张表内部的先后不是类型序能表达的，把自己当边就是把自己判成环。
@@ -169,18 +157,9 @@ public class CompositeFk
     public string? Sku { get; set; }
 }
 
-/// <summary>负样本：<c>[ForeignKey]</c> 点了一个不存在的成员。</summary>
-[Table("QuickSqlBadFk")]
-public class BadFk
-{
-    public int Id { get; set; }
-
-    [DaSchema.ForeignKey("Nobody")]
-    public Customer? Partner { get; set; }
-}
-
 /// <summary>成环的两个成员：<c>A</c> 依赖 <c>B</c>、<c>B</c> 依赖 <c>A</c>，都靠约定命中（<c>BId</c>/<c>AId</c>）。
-/// 放在本文件（没有源生成器）而不是 Common，是为了让 G2 的启动期抛点有用例 —— 挂上生成器它连编译都过不去。</summary>
+/// 成环是会话里的事而不是元数据的事（"只往子表插数据"是合法的），所以生成器放它过去，
+/// 拒绝发生在 SaveChanges 排写入先后那一格。</summary>
 [Table("QuickSqlCycleA")]
 public class CycleA
 {

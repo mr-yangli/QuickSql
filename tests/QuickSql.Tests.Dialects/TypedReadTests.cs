@@ -211,7 +211,7 @@ public sealed class TypedReadTests
     [Fact]
     public void Every_materialization_call_site_reads_through_the_single_door()
     {
-        // §12.7 C 要的"用 grep 式架构测试卡住"：物化的调用点（G1 生成器模板、G2 读取委托、DTO 装配，
+        // §12.7 C 要的"用 grep 式架构测试卡住"：物化的调用点（生成器模板、DTO 装配，
         // 以及 v0.38 第五笔丙加在门前的那一层臂）都不许再直接 reader.GetValue —— 否则"某一列的读法只有一处"
         // 这条会是一次顺手改回来的静默失效。直读臂的 else 分支必须仍然进收容所，所以 ReadOps.cs 的配额也是 0：
         // 它自己取数就得用 GetXxx 原始访问器，用 GetValue 就等于把门复制了一份到门外。
@@ -222,7 +222,6 @@ public sealed class TypedReadTests
         {
             (Path.Combine("src", "QuickSql.Core", "Materialization", "Materializer.cs"), 1),
             (Path.Combine("src", "QuickSql.Core", "Materialization", "ReadOps.cs"), 0),
-            (Path.Combine("src", "QuickSql.Core", "Schema", "ReflectionEntitySchema.cs"), 0),
             (Path.Combine("src", "QuickSql.Generators", "EntityFactsWriter.cs"), 0),
         };
         var offenders = new List<string>();

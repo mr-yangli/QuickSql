@@ -1,0 +1,18 @@
+table = -.QuickSqlOrder comment=-
+split = -
+source = -
+stable = -
+primary = Id
+nav = (1)
+coll = (1)
+[0] Id clr=Int32 col=Id len=Char:-/-B unicode=True null=False spoken=True key=True identity=True conc=False prec=-/- store=INT comment=- origin=Convention: Id 命中 Id/{Entity}Id 形态
+[1] CustomerName clr=String col=CustomerName len=Char:64/128B unicode=True null=True spoken=True key=False identity=False conc=False prec=-/- store=NVARCHAR(64) comment=- origin=Convention: QuickSqlOrder.CustomerName ← 约定：属性名; 长度 ← [QuickColumn(Length=64)]; 可空 ← C# 可空 ⇒ 可空列
+[2] CustomerId clr=Int32 col=CustomerId len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=INT comment=- origin=Convention: QuickSqlOrder.CustomerId ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列
+[3] Amount clr=Decimal col=Amount len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=DECIMAL(18,4) comment=- origin=Convention: QuickSqlOrder.Amount ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列
+[4] State clr=OrderState col=State len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=INT comment=- origin=Convention: QuickSqlOrder.State ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列
+[5] CreatedAt clr=DateTime col=CreatedAt len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=DATETIME2(3) comment=- origin=Convention: QuickSqlOrder.CreatedAt ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列
+[6] PaidAt clr=Nullable`1 col=PaidAt len=Char:-/-B unicode=True null=True spoken=True key=False identity=False conc=False prec=-/- store=DATETIME2(3) comment=- origin=Convention: QuickSqlOrder.PaidAt ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← C# 可空 ⇒ 可空列
+[7] Note clr=String col=Note len=Char:-/-B unicode=True null=True spoken=True key=False identity=False conc=False prec=-/- store=NVARCHAR(MAX) comment=- origin=Convention: QuickSqlOrder.Note ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← C# 可空 ⇒ 可空列
+index IX_QuickSqlOrder_CreatedAt NonClustered (CreatedAt) → (CreatedAt) desc=False
+nav Customer → QuickSql.TestInfra.Customer fk=(CustomerId) cols=(CustomerId) origin=Convention: 约定：Customer ⇒ CustomerId
+coll Items → QuickSql.TestInfra.OrderItem fk=() cascade=True origin=Convention: 集合导航：Items ⇒ OrderItem

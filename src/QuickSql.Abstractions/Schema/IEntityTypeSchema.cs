@@ -3,8 +3,8 @@ using System.Data.Common;
 
 namespace QuickSql.Schema;
 
-/// <summary>实体物化与读写的类型化入口。G1 生成的实现是主路径（零反射、AOT 安全）；
-/// Core 的反射兜底实现只在启动期编译一次委托，热路径同样零反射。</summary>
+/// <summary>实体物化与读写的类型化入口。生成的实现按列序直接读写属性——没有 PropertyInfo、没有表达式树，
+/// 编译期就已经摊平。</summary>
 public interface IEntityTypeSchema<T> where T : class
 {
     EntityContract Contract { get; }
@@ -28,13 +28,19 @@ public interface IEntityTypeSchema<T> where T : class
 public enum ValidationMode
 {
     Off = 0,
+
     /// <summary>只查 ColumnContract 的尺子：长度量纲、可空、精度。零反射，批量/COPY 路径唯一可开的档。</summary>
     ContractOnly = 1,
+
+    /// <summary>没有实现。它要读运行期的注解实例（ValidationAttribute.IsValid），而校验器由源生成器产出；
+    /// 开到这一档时注册表当场抛 NotSupportedException。值保留在枚举里是为了不挪 ContractOnly 的数值。</summary>
     DataAnnotations = 2,
+
+    /// <summary>没有实现，同上。</summary>
     Custom = 3,
 }
 
-/// <summary>校验器与 schema 同源：由 G1 一并生成，避免"校验时再反射读一遍注解"。</summary>
+/// <summary>校验器与 schema 同源：由源生成器一并产出，"校验时再反射读一遍注解"这件事不存在。</summary>
 public interface IEntityValidator<T> where T : class
 {
     ValidationMode Mode { get; }
@@ -59,15 +65,15 @@ public interface IEntitySchemaRegistry
     /// 那张票决定这一趟读里哪些列可以不装箱。</summary>
     Func<DbDataReader, ReadPlan, object> ReadDelegate(Type clrType);
 
-    /// <summary>按列序读实体成员值的非泛型口。今天的消费方只有树形闭包那一颗内核（锚点/父键的键账）：
-    /// 急切加载那一路仍按成员名走 <c>MemberAccessors</c>，挪过来是它自己的一笔，不要把这句话读成已经挪了。两侧都是取 schema 里已经编译/生成好的那份读委托，
-    /// 不在热路径上反射：G1 直接交回生成的实现，G2 交回启动期用表达式树编译好、之后只查表的那一批。
+    /// <summary>按列序读实体成员值的非泛型口。消费方是树形闭包那一颗内核（锚点/父键的键账）；
+    /// 急切加载那一路仍按成员名走 <c>MemberAccessors</c>，挪过来是它自己的一笔，不要把这句话读成已经挪了。
     /// 交回的是口而不是委托：这几条路要把 ordinal 与实体配对，多包一层闭包只是每行再付一次间接调用。
     /// 与 <see cref="Schema{T}"/> 的差别只在射程：那一颗要 <c>T</c> 在编译期已知，
     /// 而这几条路的类型是运行期从契约上拿到的。</summary>
     IBoxedEntityAccessor Accessors(Type clrType);
 
-    /// <summary>已解析过的所有实体类型。用于 SyncStructure 等需要枚举全部实体的场景。</summary>
+    /// <summary>已解析过的所有实体类型。用于 SyncStructure 等"已经摸过几张表"的那一场；
+    /// 一张表都没摸过时，结构同步改问全部生成实体。</summary>
     IReadOnlyCollection<Type> RegisteredTypes { get; }
 }
 
@@ -77,7 +83,7 @@ public enum SchemaSyncPolicy
     /// <summary>不自动同步。要手动调用 SyncStructure 并自行决定执行方式。</summary>
     Disabled = 0,
 
-    /// <summary>直接执行 DDL。只在 Development 环境有效；非 Development 环境要求 ForceSchemaSync=true，否则抛错。</summary>
+    /// <summary>直接执行 DDL。只在 Development 环境有效；非 Development 环境要求同时设 ForceSchemaSync=true，否则抛错。</summary>
     Execute = 1,
 
     /// <summary>只生成脚本，不执行。返回的 SchemaSyncResult 包含完整 DDL 文本。</summary>

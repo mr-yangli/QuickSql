@@ -23,10 +23,16 @@
        那样挂成 Analyzer。本类的做法是自己在内存里造一份 CSharpCompilation、用 CSharpGeneratorDriver
        显式跑一遍 EntityContractGenerator，好把诊断逐条钉住——按 Analyzer 挂法只能在本项目自己编译时
        跑一次，诊断混进构建输出，测试拿不到「同一段源码在/不在生成器下各是什么结论」。
-       反过来讲：本项目的实体样例仍然没挂生成器，所以负样本能写在这里而不会把构建弄红。 -->
+       本项目自己写的实体样例另有一条 Analyzer 挂法（下面那一组）：元数据只有源生成这一个来源，
+       不挂的话每一颗 [Table] 类型在运行期都会被注册表以"没有生成"拒掉。于是负样本不能再写成
+       本项目的真类型——它们只活在上面那种内存编译里。 -->
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <ProjectReference Include="..\..\src\QuickSql.Generators\QuickSql.Generators.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\QuickSql.Generators\QuickSql.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,13 @@
+table = -.QuickSqlInventoryItem comment=-
+split = -
+source = -
+stable = -
+primary = Id
+nav = (0)
+coll = (0)
+[0] Id clr=Int32 col=Id len=Char:-/-B unicode=True null=False spoken=True key=True identity=True conc=False prec=-/- store=INT comment=- origin=Convention: Id 命中 Id/{Entity}Id 形态
+[1] Sku clr=String col=Sku len=Char:32/64B unicode=True null=True spoken=True key=False identity=False conc=False prec=-/- store=NVARCHAR(32) comment=- origin=Convention: QuickSqlInventoryItem.Sku ← 约定：属性名; 长度 ← [QuickColumn(Length=32)]; 可空 ← C# 可空 ⇒ 可空列
+[2] Quantity clr=Int32 col=Quantity len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=INT comment=- origin=Convention: QuickSqlInventoryItem.Quantity ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列
+[3] Version clr=Int32 col=Version len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=True prec=-/- store=INT comment=- origin=Convention: QuickSqlInventoryItem.Version ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列; 并发 ← [ConcurrencyToken]
+[4] CheckedAt clr=Nullable`1 col=CheckedAt len=Char:-/-B unicode=True null=True spoken=True key=False identity=False conc=True prec=-/- store=DATETIME2(3) comment=- origin=Convention: QuickSqlInventoryItem.CheckedAt ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← C# 可空 ⇒ 可空列; 并发 ← [ConcurrencyToken]
+[5] Exception clr=String col=Exception len=Char:64/128B unicode=True null=True spoken=True key=False identity=False conc=False prec=-/- store=NVARCHAR(64) comment=- origin=Convention: QuickSqlInventoryItem.Exception ← 约定：属性名; 长度 ← [QuickColumn(Length=64)]; 可空 ← C# 可空 ⇒ 可空列

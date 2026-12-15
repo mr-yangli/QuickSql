@@ -1,7 +1,6 @@
 using QuickSql.Execution;
 using QuickSql.Generated;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Query;
 using QuickSql.Schema;
@@ -221,14 +220,11 @@ public sealed class DataSourceTests
     }
 
     [Fact]
-    public void Both_metadata_paths_put_each_table_on_the_cluster_it_declares()
+    public void Each_table_lands_on_the_cluster_it_declares()
     {
-        // 这一则是 §13.11 那条"两侧逐字段相等"在路由那一面的读数：G1 抄的是字符串字面量、G2 抄的是注解实例，
-        // 而<em>绝对值</em>在这里再钉一遍 —— 只比两侧一致的话，两侧同时把 report 读成 main 也是绿的，
+        // 这一条钉的是<em>绝对值</em>：只看"读得出一个集群名"的话，report 被读成 main 也是绿的，
         // 那条路的症状是"报表库的读全打在主库上"，一种永远不会报错的错。
-        var provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
-        var generated = new GeneratedEntitySchemaRegistry(provider, QuickSqlGeneratedMetadata.TryGet);
-        var reflected = new EntitySchemaRegistry(new ContractResolver(provider, null));
+        var generated = new GeneratedEntitySchemaRegistry(SqlServer.Provider(SqlServer.NoDriverFactory.Instance));
 
         foreach (var (clr, expected) in new (Type clr, string cluster)[]
                  {
@@ -240,7 +236,6 @@ public sealed class DataSourceTests
                  })
         {
             Assert.Equal(expected, DataSourceRouting.ClusterOf(generated.Contract(clr).Table));
-            Assert.Equal(expected, DataSourceRouting.ClusterOf(reflected.Contract(clr).Table));
         }
 
         // 分表 × 分库那一格组合：物理片属于模板所属的那座集群，而不是"分表就退回 main"。

@@ -45,10 +45,12 @@ public sealed class NullabilityDeclarationPathTests
     /// <summary>装配口说"这一族的键归客户端给号"那一台（与 <see cref="ApplicationKeyPathTests"/> 同一颗），
     /// 顺带把本案的行键做成客户端给的雪花号。</summary>
     static QuickSqlOrm Orm()
-        => new(
-            new QuickSqlOrmOptions { Provider = Database.Provider, ConnectionString = Database.ConnectionString },
-            new QuickSql.Schema.EntitySchemaRegistry(
-                new QuickSql.Metadata.ContractResolver(Database.Provider, null, integralPrimaryKeyAutoIncrement: false)));
+        => new(new QuickSqlOrmOptions
+        {
+            Provider = Database.Provider,
+            ConnectionString = Database.ConnectionString,
+            IntegralPrimaryKeyAutoIncrement = false,
+        });
 
     [Fact]
     public async Task A_null_in_an_unspoken_column_reaches_the_store_while_a_declared_one_stays_refused()

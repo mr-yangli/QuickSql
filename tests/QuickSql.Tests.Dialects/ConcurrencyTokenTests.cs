@@ -1,7 +1,6 @@
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Schema;
 using QuickSql.Sql;
@@ -24,11 +23,6 @@ public sealed class ConcurrencyTokenTests
     static readonly IDbProvider Provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
 
     static QuickSqlOrm orm() => SqlServer.Orm();
-
-    /// <summary>带 Fluent 配置的那一台：§10.2 的层序（Fluent 压在注解之上）只有在这里问得出答案。</summary>
-    static QuickSqlOrm ormWith(ModelConfiguration model)
-        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
 
     static InventoryItem row(int quantity = 2) => new()
     {
@@ -69,26 +63,6 @@ public sealed class ConcurrencyTokenTests
                 Checks.Absent("并发", column.Origin.Note);
 
         Assert.All(orm().Schemas.Contract<Order>().Columns, c => Assert.False(c.IsConcurrencyToken));
-    }
-
-    [Fact]
-    public void Fluent_is_the_higher_layer_and_it_works_in_both_directions()
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().Property(o => o.PaidAt).IsConcurrencyToken();
-        model.Entity<InventoryItem>().Property(i => i.Version).IsConcurrencyToken(false);
-
-        var schemas = ormWith(model).Schemas;
-        var added = schemas.Contract<Order>().Columns.Single(c => c.MemberName == nameof(Order.PaidAt));
-        var taken = schemas.Contract<InventoryItem>().Columns.Single(c => c.MemberName == nameof(InventoryItem.Version));
-
-        Assert.True(added.IsConcurrencyToken);
-        Checks.Has("; 并发 ← Fluent IsConcurrencyToken", added.Origin.Note);
-
-        // 反向那一半才是"层序"的证据：只测"Fluent 能加上"的话，注解压住 Fluent 的实现也会全绿。
-        Assert.False(taken.IsConcurrencyToken);
-        Checks.Absent("并发", taken.Origin.Note);
     }
 
     // ── 「不书写」在写链上的形状 ─────────────────────────────────────
@@ -282,21 +256,12 @@ public sealed class ConcurrencyTokenTests
     }
 
     [Fact]
-    public void The_attribute_and_the_fluent_surface_declare_the_third_family_explicitly()
+    public void The_attribute_surface_declares_the_third_family_explicitly()
     {
         var attributed = orm().Schemas.Contract<ExplicitStamped>().Columns.Single(c => c.MemberName == nameof(ExplicitStamped.Stamp));
 
         Assert.True(attributed.IsConcurrencyToken);
         Assert.True(attributed.AppSetsValue);
-
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().Property(o => o.PaidAt).IsConcurrencyToken().AppSetsValue();
-
-        var fluent = ormWith(model).Schemas.Contract<Order>().Columns.Single(c => c.MemberName == nameof(Order.PaidAt));
-
-        Assert.True(fluent.IsConcurrencyToken);
-        Assert.True(fluent.AppSetsValue);
     }
 
     [Fact]

@@ -293,7 +293,7 @@ public sealed class TDengineCodeFirst(TDengineTypes types, TDengineValues values
             throw new QuickSqlException(
                 $"TDengine 的建表拒收列默认值（{column.ColumnName} = {value}）：官方 column_definition 文法里"
                 + "没有 DEFAULT 项【VendorDoc·TDengine：建表页】，这一格在 DDL 上没有落点 —— "
-                + "请摘掉 HasDefaultValue/[DefaultValue] 声明，缺省语义放到应用侧。");
+                + "请摘掉 [DefaultValue] 声明，缺省语义放到应用侧。");
 
         if (isTag)
             storeType = TagStoreType(storeType, column.ColumnName);

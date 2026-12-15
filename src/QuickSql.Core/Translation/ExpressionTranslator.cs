@@ -1211,7 +1211,7 @@ public sealed class ExpressionTranslator(IDbProvider provider, IEntitySchemaRegi
     }
 
     /// <summary>子查询版的 FK 发现：与 QueryEngine/DbSet 里那两份逻辑同三档（点名那一档走
-    /// ContractResolver.ResolveDeclaredFkColumns，同一根边不许两个答案），
+    /// DeclaredForeignKeys.ResolveDeclaredFkColumns，同一根边不许两个答案），
     /// 但只返回列名清单、不抛带上下文的异常（调用方按 return false 处理）。</summary>
     static IReadOnlyList<string> DiscoverFkColumnsForSubquery(EntityContract parentContract, EntityContract childContract, string memberName)
     {
@@ -1223,7 +1223,7 @@ public sealed class ExpressionTranslator(IDbProvider provider, IEntitySchemaRegi
                 return rel.ColumnNames;
         }
 
-        if (ContractResolver.ResolveDeclaredFkColumns(parentContract, childContract, memberName) is { } declaredColumns)
+        if (DeclaredForeignKeys.ResolveDeclaredFkColumns(parentContract, childContract, memberName) is { } declaredColumns)
             return declaredColumns;
 
         var parentTypeName = parentContract.ClrType.Name;

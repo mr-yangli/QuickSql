@@ -41,18 +41,17 @@ public sealed class ApplicationKeyPathTests
 
     static CancellationToken ct => TestContext.Current.CancellationToken;
 
-    /// <summary>装配口关掉那一半的一台：注册表走库里那颗"由外部提供"的干净口，
-    /// 于是宿主等价的那一趟 <c>SyncStructureAsync</c> 建出来的 <c>Id</c> 列不带自增那一格。</summary>
+    /// <summary>装配口关掉那一半的一台：约定让位之后，宿主等价的那一趟 <c>SyncStructureAsync</c>
+    /// 建出来的 <c>Id</c> 列不带自增那一格。</summary>
     static QuickSqlOrm AppKeyOrm()
-        => new(
-            new QuickSqlOrmOptions
-            {
-                Provider = Database.Provider,
-                ConnectionString = Database.ConnectionString,
-                SchemaSync = SchemaSyncPolicy.Execute,
-                ForceSchemaSync = true,
-            },
-            new EntitySchemaRegistry(new ContractResolver(Database.Provider, null, integralPrimaryKeyAutoIncrement: false)));
+        => new(new QuickSqlOrmOptions
+        {
+            Provider = Database.Provider,
+            ConnectionString = Database.ConnectionString,
+            SchemaSync = SchemaSyncPolicy.Execute,
+            ForceSchemaSync = true,
+            IntegralPrimaryKeyAutoIncrement = false,
+        });
 
     /// <summary>默认档那一台：同一份实体、同一座库，装配口一个字没写。</summary>
     static QuickSqlOrm DefaultOrm()

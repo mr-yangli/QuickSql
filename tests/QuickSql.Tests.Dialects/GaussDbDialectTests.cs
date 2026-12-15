@@ -1,7 +1,6 @@
 using System.Data.Common;
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Providers.PostgreSqlBase;
 using QuickSql.Query;
@@ -61,19 +60,10 @@ public sealed class GaussDbDialectTests
     static QuickSqlOrm ormOf(IDbProvider provider)
         => ReferenceEquals(provider, Provider) ? orm() : ReferenceEquals(provider, OpenGaussLeaf) ? openGauss() : kingbase();
 
-    /// <summary>带模式的模型：与 <c>OpenGaussDialectTests</c> 那一份同一手法（Fluent 覆写而不是新建实体）——
-    /// PG 血统的默认模式本来就是 <c>public</c>，这一格量的不是"限定不折叠"而是"契约写 public 时
-    /// 产出与契约不写时逐字同"（同一份默认落进同一条发射），它随 DDL 三段一起进对拍。</summary>
+    /// <summary>带模式的组装根：<see cref="AppOrder"/> 的 [Table] 上写了模式名，
+    /// 方言册那一格"带模式的表名怎么拼"只需要这一个事实。</summary>
     static QuickSqlOrm ormWithSchema(IDbProvider provider)
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().ToTable("QuickSqlOrder", "app");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(provider, model)));
-    }
+        => new(new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString });
 
     static Order row(int n) => new()
     {
@@ -212,7 +202,7 @@ public sealed class GaussDbDialectTests
             "create table");
 
         AssertSameProvider(
-            p => Statement(w => p.CodeFirst.EmitCreateTable(w, ormWithSchema(p).Schemas.Contract<Order>()), p),
+            p => Statement(w => p.CodeFirst.EmitCreateTable(w, ormWithSchema(p).Schemas.Contract<AppOrder>()), p),
             "create table with explicit schema");
 
         AssertSameProvider(

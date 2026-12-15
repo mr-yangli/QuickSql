@@ -1,7 +1,6 @@
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Text;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Providers.Sqlite;
 using QuickSql.Query;
@@ -68,18 +67,10 @@ public sealed class SqliteDialectTests
     /// 这一家在分页上与它同套而不同实现，在寻址上与它同字而不同纪律，在其余各处全部异形。</summary>
     static QuickSqlOrm postgreSql() => PostgreSql.Orm();
 
-    /// <summary>带模式的模型：只有 <see cref="A_named_schema_qualifies_the_table_and_moves_the_qualifier_onto_the_index_name"/>
-    /// 需要它。与 <c>ChangeGuardTests</c>、<c>Gbase8sDialectTests</c> 同一手法（Fluent 覆写而不是新建实体）。</summary>
+    /// <summary>带模式的组装根：<see cref="AppOrder"/> 的 [Table] 上写了模式名，
+    /// 方言册那一格"带模式的表名怎么拼"只需要这一个事实。</summary>
     static QuickSqlOrm ormWithSchema()
-    {
-        var model = new ModelConfiguration();
-
-        model.Entity<Order>().ToTable("QuickSqlOrder", "app");
-
-        return new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
-    }
+        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString });
 
     static Order row(int n) => new()
     {
@@ -917,7 +908,7 @@ public sealed class SqliteDialectTests
     [Fact]
     public void A_named_schema_qualifies_the_table_and_moves_the_qualifier_onto_the_index_name()
     {
-        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<Order>()));
+        var sql = Statement(w => Provider.CodeFirst.EmitCreateTable(w, ormWithSchema().Schemas.Contract<AppOrder>()));
 
         Verify("ddl-qualified", sql);
 
@@ -964,7 +955,7 @@ public sealed class SqliteDialectTests
         Checks.Has("Cannot add a NOT NULL column with default value NULL", notNull.Message);
         // 2026-11-01 契约有了「列默认值」那一格：没有配的那一形照旧拒，话术点名"没配默认值"与配的路子。
         Checks.Has("没有配默认值", notNull.Message);
-        Checks.Has("HasDefaultValue", notNull.Message);
+        Checks.Has("[DefaultValue]", notNull.Message);
 
         // 自增那一颗也是抛，红话是库自己说过的【实测·312b ∶ 2813 Cannot add a PRIMARY KEY column】。
         var identity = Checks.Raised<QuickSqlException>(() => Statement(w => Provider.CodeFirst.EmitAddColumn(w, contract.Table, key with { IsIdentity = true })));
@@ -988,19 +979,12 @@ public sealed class SqliteDialectTests
     [Fact]
     public void A_composite_key_containing_the_identity_column_is_refused_before_the_ddl_leaves_the_process()
     {
-        var model = new ModelConfiguration();
-
         // 自增列进表级主键这一形在本家不是"少写一句"而是语法级互斥【实测·305 ∶ 2806 ∶ 3009，三颗同一句
         // table has more than one primary key】，所以这一支在<em>发射前</em>挡而不是发出去等库红。
-        // 这里用 Fluent 把两列点成键、并给其中一列点名自增——判的是那道闸，不是键的约定层。
-        model.Entity<Order>().Property(o => o.Id).IsKey().IsIdentity();
-        model.Entity<Order>().Property(o => o.CustomerId).IsKey();
+        // <see cref="CompositeKeyOrder"/> 把两列点成键、并给其中一列点名自增——判的是那道闸，不是键的约定层。
+        var contract = orm().Schemas.Contract<CompositeKeyOrder>();
 
-        var orm = new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
-
-        var failure = Checks.Raised<QuickSqlException>(() => Statement(w => Provider.CodeFirst.EmitCreateTable(w, orm.Schemas.Contract<Order>())));
+        var failure = Checks.Raised<QuickSqlException>(() => Statement(w => Provider.CodeFirst.EmitCreateTable(w, contract)));
 
         // 抛的话里那句"库没有「第二把键」这一格"要留着：缺的不是本家的发射而是这一族的语法，
         // 而读代码的人会先怀疑自己少写了一句。
@@ -1009,26 +993,19 @@ public sealed class SqliteDialectTests
 
         // 同一条语句里的第二档：单列具名表级主键也收【实测·3007/3008】，所以挡的从来是"自增列进了表级键"，
         // 不是"表级键本身"——下面那一格（非整数族上的自增）用的正是只有一把键的模型。
-        Assert.Equal(2, orm.Schemas.Contract<Order>().PrimaryKey.Length);
+        Assert.Equal(2, contract.PrimaryKey.Length);
     }
 
     [Fact]
     public void An_identity_on_a_column_that_is_not_an_integer_family_is_refused_by_name()
     {
-        var model = new ModelConfiguration();
-
         // 判据取"算出来的型名里有没有 INT"：有则换成 INTEGER 只改声明字形而不改存储【实测·310】，
-        // 没有则抛。这里把一根字符串列点成自增主键，量的就是那一道闸。
-        model.Entity<Order>().Property(o => o.Note).IsKey().IsIdentity();
-
-        var keyed = new QuickSqlOrm(
-            new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model)));
+        // 没有则抛。<see cref="TextKeyOrder"/> 把一根字符串列点成自增主键，量的就是那一道闸。
 
         // 类型层不判自增（共用层先定型后判自增，Gbase8sTypes 第三条记过的那次改判在本家逐字成立），
         // 所以 GetStoreType 在这里<em>不该</em>抛——断言写下来是因为下一版可能想把这一格挪进 SqliteTypes。
-        var contract = keyed.Schemas.Contract<Order>();
-        var note = contract.Columns.Single(c => c.MemberName == nameof(Order.Note));
+        var contract = orm().Schemas.Contract<TextKeyOrder>();
+        var note = contract.Columns.Single(c => c.MemberName == nameof(TextKeyOrder.Note));
 
         Assert.Equal("TEXT", Provider.Types.GetStoreType(note));
 
@@ -1038,6 +1015,25 @@ public sealed class SqliteDialectTests
         // 红话是库自己说过的原话【实测·306 ∶ 2807 两颗同一句，后者是 BIGINT】。
         Checks.Has("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY", failure.Message);
         Checks.Has("INTEGER", failure.Message);
+    }
+
+    /// <summary>自增列进了表级复合键：两列都是键，其中一列点名自增。</summary>
+    [Table("QuickSqlCompositeKeyOrder")]
+    internal sealed class CompositeKeyOrder
+    {
+        [QuickColumn(IsPrimary = TriState.Yes, IsIdentity = TriState.Yes)]
+        public int Id { get; set; }
+
+        [QuickColumn(IsPrimary = TriState.Yes)]
+        public int CustomerId { get; set; }
+    }
+
+    /// <summary>字符串列被点成自增主键：非整数族上的自增。</summary>
+    [Table("QuickSqlTextKeyOrder")]
+    internal sealed class TextKeyOrder
+    {
+        [QuickColumn(IsPrimary = TriState.Yes, IsIdentity = TriState.Yes)]
+        public string? Note { get; set; }
     }
 
     [Fact]

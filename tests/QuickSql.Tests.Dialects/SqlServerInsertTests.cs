@@ -474,7 +474,7 @@ public sealed class SqlServerInsertTests
     public void The_only_switch_that_lets_an_oversized_value_through_is_the_validation_mode()
     {
         var provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
-        var registry = new EntitySchemaRegistry(new ContractResolver(provider), new EntitySchemaOptions(ValidationMode.Off));
+        var registry = new GeneratedEntitySchemaRegistry(provider, options: new EntitySchemaOptions(ValidationMode.Off));
         var orm = new QuickSqlOrm(
             new QuickSqlOrmOptions { Provider = provider, ConnectionString = SqlServer.OfflineConnectionString },
             registry);

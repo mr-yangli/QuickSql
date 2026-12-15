@@ -33,12 +33,12 @@ public interface IStorageable<T> where T : class
     IStorageable<T> SplitDelete(Expression<Func<T, bool>> scope);
 
     /// <summary>与库对账：只发读，不写。同步壳走 async 那一颗（与 SaveChanges 同一条路）。</summary>
-    [RequiresUnreferencedCode("G2 契约按 Type 反射解析实体，键读口按反射编译。")]
+    [RequiresUnreferencedCode("逐行档按契约编译列读口，过滤器叠加要求值闭包。")]
     [RequiresDynamicCode("键读口编译成委托，谓词翻译的退路是编译表达式树。")]
     StorageResult<T> ToStorage(CancellationToken ct = default);
 
     /// <summary>与库对账：只发读，不写。见接口抬头那句"对账的形状要如实说"。</summary>
-    [RequiresUnreferencedCode("G2 契约按 Type 反射解析实体，键读口按反射编译。")]
+    [RequiresUnreferencedCode("逐行档按契约编译列读口，过滤器叠加要求值闭包。")]
     [RequiresDynamicCode("键读口编译成委托，谓词翻译的退路是编译表达式树。")]
     Task<StorageResult<T>> ToStorageAsync(CancellationToken ct = default);
 }
@@ -247,13 +247,13 @@ internal sealed class StorageableChain<T> : IStorageable<T> where T : class
     }
 
     /// <inheritdoc/>
-    [RequiresUnreferencedCode("G2 契约按 Type 反射解析实体，键读口按反射编译。")]
+    [RequiresUnreferencedCode("逐行档按契约编译列读口，过滤器叠加要求值闭包。")]
     [RequiresDynamicCode("键读口编译成委托，谓词翻译的退路是编译表达式树。")]
     public StorageResult<T> ToStorage(CancellationToken ct = default)
         => ToStorageAsync(ct).GetAwaiter().GetResult();
 
     /// <inheritdoc/>
-    [RequiresUnreferencedCode("G2 契约按 Type 反射解析实体，键读口按反射编译。")]
+    [RequiresUnreferencedCode("逐行档按契约编译列读口，过滤器叠加要求值闭包。")]
     [RequiresDynamicCode("键读口编译成委托，谓词翻译的退路是编译表达式树。")]
     public async Task<StorageResult<T>> ToStorageAsync(CancellationToken ct = default)
     {
@@ -371,8 +371,8 @@ internal sealed class StorageableChain<T> : IStorageable<T> where T : class
 
     /// <summary>对账那一句只要键列：x =&gt; new T { KeyA = x.KeyA, … }。落成投影翻译的成员初始化臂，
     /// 选列因此只端键位那几颗，收回来的那份 T 也只有键位有值——除了 KeyOf 没有第二处读它。
-    /// 无参构造与逐列赋值是实体物化自己的形状（见 ReflectionEntitySchema），映射列又一律出自公共实例属性，
-    /// 所以凡是读得动的实体都装配得出这一份，没有兜底分支可留。</summary>
+    /// 无参构造与逐列赋值是实体物化自己的形状（生成的 schema 写的是字面 `new T()` 与按序直接赋值），
+    /// 映射列又一律出自公共实例属性，所以凡是读得动的实体都装配得出这一份，没有兜底分支可留。</summary>
     [RequiresUnreferencedCode("按键位属性名建表达式树（PropertyOrField 与 Bind）。")]
     [RequiresDynamicCode("投影委托由物化层编译，退路是编译表达式树。")]
     static Expression<Func<T, T>> KeyProjector(ColumnContract[] columns)

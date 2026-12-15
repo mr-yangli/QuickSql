@@ -1,57 +1,47 @@
-using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.CodeAnalysis;
-using QuickSql;
 using QuickSql.Generators;
 using QuickSql.Metadata;
 using QuickSql.Providers;
 using QuickSql.Schema;
 using QuickSql.TestInfra;
-using Da = System.ComponentModel.DataAnnotations;
-using DaSchema = System.ComponentModel.DataAnnotations.Schema;
 using Xunit;
 
 namespace QuickSql.Tests.Dialects;
 
-/// <summary>§14 那一格「编译期负样本（<c>QuickSql001</c>/<c>QuickSql002</c> 该红的写法）没有断言口」的封口。
-///
-/// <para><b>为什么这一格欠得比看上去重</b>：G1 那三条 Error 的消息是现拼的，拼的理由写在
-/// <see cref="EntityContractGenerator"/> 的注释里 —— 「要与反射侧逐字对齐，两处各写一份模板就谈不上
-/// 一致」。可这句话到今天只由反射侧的用例证过一半：坏形状在本项目里造一个真类型、跑一次
-/// <see cref="ContractResolver"/>、看它抛不抛。编译期那一半只能靠人手工改一处源码、盯一眼构建输出、
-/// 验完再还原（v0.20 的 QuickSql004 就是这么"验过"的，记在 §14 那一格）。于是规则本身没有网眼：
-/// 谁把 <c>EntityFactsBuilder</c> 里那句模板改一个字，仓库里不会有任何一条用例变红。</para>
-///
-/// <para><b>手法</b>：把坏形状写成<b>源码字符串</b>，在内存里 <c>CSharpCompilation</c> 一颗一次性程序集，
+/// <summary>编译期诊断的断言口。把坏形状写成<b>源码字符串</b>，在内存里 <c>CSharpCompilation</c> 一颗一次性程序集，
 /// 用 <see cref="CompileTimeProbe"/> 直接驱动 <see cref="EntityContractGenerator"/>，收它的诊断。
-/// 那些源文本不进任何一次真实构建，所以这里的类型可以是坏的；而运行期那一半用的就是本文件末尾与
-/// <c>RelationshipTests</c>/<c>MetadataEquivalenceTests</c> 里那几个真类型 —— 它们能活在本项目，
-/// 是因为这一档没挂源生成器（挂上就编译不红，那正是 <c>QuickSql.Tests.Common</c> 的注释里那句"必须住在
-/// 本项目"的全部内容）。</para>
+/// 那些源文本不进任何一次真实构建，所以这里的类型可以是坏的。
 ///
-/// <para><b>对拍靠什么成立</b>：消息里带着类型名与成员名，所以"两侧字符串相等"这一条同时钉住两件事 ——
-/// 模板没分叉，而且内存里那颗编译单元与运行期那个真类型说的是<b>同一个</b>坏形状；名字对不上就红，
-/// 不需要有人去比对两份源码。<see cref="Every_negative_sample_is_valid_c_sharp_before_the_generator_is_queried"/>
-/// 是这一档的反虚证：源文本自己若有 CS 错，生成器可以一条诊断都不出，那"零诊断"就成了假绿。</para>
+/// <para><b>哪些话术要与运行期对齐</b>：成员名换不成列那两句（QuickSql002 / QuickSql004）编译期拦一遍、
+/// 漏网的在 <see cref="EntityContractFactory"/> 收尾再拦一遍，两处说的是同一个理由——那两条用例拿运行期
+/// 收尾的异常文本做逐字比对。运行期那一半不再经过反射解析器：事实（ColumnFacts / IndexFacts）在这里手拼，
+/// 直接交给收尾器，于是"两侧字符串相等"量的是话术本身，而不是又一条解析链。</para>
 ///
-/// <para>全程不连库：<c>NoDriverFactory</c> 一被碰到就抛（§13.1）。</para></summary>
+/// <para><b>QuickSql003 是 Error</b>：QuickSql 没有反射兜底，带 [Table] 却不满足生成条件的实体在运行期
+/// 必然被拒绝，所以它在编译期就是错。对生成的源码不可见的嵌套类型（private / protected）与嵌在泛型
+/// 类型里的实体也在这一格：读写口是同程序集里另一处源码对成员的直接访问，看不见的就是编不过。
+/// 有基类不在那一格——那一格以前是为了对齐反射侧的列序，没有反射侧之后
+/// 基类的列排在前面照常生成（下面有一组用例钉列序、同名隐藏、类挂注解继承与 override 沿用基类注解）。</para>
+///
+/// <para><see cref="Every_negative_sample_is_valid_c_sharp_before_the_generator_is_queried"/>
+/// 是这一档的反虚证：源文本自己若有 CS 错，生成器可以一条诊断都不出，那"零诊断"就成了假绿。
+/// 全程不连库：<c>NoDriverFactory</c> 一被碰到就抛（§13.1）。</para></summary>
 public sealed class GeneratorDiagnosticTests
 {
     static readonly IDbProvider Provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
 
-    static IEntitySchemaRegistry Reflected() => new EntitySchemaRegistry(new ContractResolver(Provider, null));
-
     // ---------- QuickSql001：同层互斥 ----------
 
     [Fact]
-    public void A_conflicting_length_pair_reds_with_the_startup_message_verbatim()
+    public void A_conflicting_length_pair_reds_and_emits_no_source()
     {
         var red = Assert.Single(CompileTimeProbe.Probe(ConflictingLengthsSource).Errors);
 
-        var thrown = Checks.Raised<MetadataConflictException>(() => Reflected().Contract<ConflictingLengths>());
-
-        // 这一条两侧连主语都是同一份（属性 'Code'），所以它是「逐字」那两个字的正证。
         Assert.Equal("QuickSql001", red.Id);
-        Assert.Equal(thrown.Message, red.GetMessage());
+        Assert.Equal(DiagnosticSeverity.Error, red.Severity);
+
+        // 话术逐字钉住：它点名了两颗注解各自的宽度，"取更严的那条"那种静默收口不许回来。
+        Assert.Equal("属性 'Code' 的同一层元数据来源互斥：[StringLength(10)] vs [MaxLength(20)]。QuickSql 不自动取更严的那条。", red.GetMessage());
     }
 
     // ---------- QuickSql002 / QuickSql004：成员名换不成列 ----------
@@ -61,7 +51,10 @@ public sealed class GeneratorDiagnosticTests
     {
         var red = Assert.Single(CompileTimeProbe.Probe(IndexOnUnmappedMemberSource).Errors);
 
-        var thrown = Checks.Raised<QuickSqlException>(() => Reflected().Contract<IndexOnUnmappedMember>());
+        var thrown = Checks.Raised<QuickSqlException>(() => Finish(
+            table: "QuickSqlUnmappedIndex",
+            columns: [Column("Id")],
+            indexes: [new IndexFacts(null, ["Nobody"], Unique: false)]));
 
         Assert.Equal("QuickSql002", red.Id);
         Assert.Equal(DiagnosticSeverity.Error, red.Severity);
@@ -77,7 +70,20 @@ public sealed class GeneratorDiagnosticTests
     {
         var red = Assert.Single(CompileTimeProbe.Probe(BadForeignKeySource).Errors);
 
-        var thrown = Checks.Raised<QuickSqlException>(() => Reflected().Contract<BadFk>());
+        var thrown = Checks.Raised<QuickSqlException>(() => Finish(
+            table: "QuickSqlBadFk",
+            columns: [Column("Id")],
+            relationships:
+            [
+                new RelationshipFacts
+                {
+                    MemberName = "Partner",
+                    TargetType = typeof(Customer),
+                    ForeignKeyMembers = ["Nobody"],
+                    Layer = MetadataLayer.DataAccessAnnotation,
+                    Note = "[ForeignKey(\"Nobody\")]",
+                },
+            ]));
 
         Assert.Equal("QuickSql004", red.Id);
         Assert.Equal(thrown.Message, red.GetMessage());
@@ -85,38 +91,200 @@ public sealed class GeneratorDiagnosticTests
         // 同一条判据落在更准的位置上：外键那句指回写错了的那个属性，而不是整只实体。
         var at = CompileTimeProbe.TextAt(red);
 
-        Assert.Contains(nameof(BadFk.Partner), at, StringComparison.Ordinal);
+        Assert.Contains("Partner", at, StringComparison.Ordinal);
         Assert.DoesNotContain("class BadFk", at, StringComparison.Ordinal);
     }
 
-    // ---------- QuickSql003：不走 G1 不是错 ----------
+    // ---------- QuickSql003：不满足生成条件的形状是 Error ----------
 
     [Fact]
-    public void An_entity_with_a_base_class_reports_the_info_diagnostic_and_no_error()
+    public void A_non_public_parameterless_constructor_reds_with_the_reason_and_the_way_out()
     {
-        var run = CompileTimeProbe.Probe(DerivedEntitySource);
+        var red = Assert.Single(CompileTimeProbe.Probe(PrivateCtorEntitySource).Errors);
 
-        var info = Assert.Single(run.Diagnostics, static d => d.Id == "QuickSql003");
+        Assert.Equal("QuickSql003", red.Id);
+        Assert.Equal(DiagnosticSeverity.Error, red.Severity);
+        Assert.Contains("没有公共无参构造器", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("public 的无参构造器", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("没有反射兜底", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("class PrivateCtorEntity", CompileTimeProbe.TextAt(red), StringComparison.Ordinal);
+    }
 
-        Assert.Equal(DiagnosticSeverity.Info, info.Severity);
-        Assert.Empty(run.Errors);
-        Assert.Contains("有基类", info.GetMessage(), StringComparison.Ordinal);
+    [Theory]
+    [InlineData("public string? Code { get; protected set; } = \"\";")]
+    [InlineData("public string? Code { get; private set; } = \"\";")]
+    [InlineData("public string? Code { get; init; } = \"\";")]
+    public void A_write_path_that_is_not_publicly_writable_reds_the_whole_entity(string codeMember)
+    {
+        var run = CompileTimeProbe.Probe(RestrictedWriteEntitySource(codeMember));
 
-        // 退路要真的是退路：这一条不产出那一型的事实代码，而位置落在实体上（G2 接得住的那句说明）。
-        Assert.Contains("class ShipmentLine", CompileTimeProbe.TextAt(info), StringComparison.Ordinal);
+        var red = Assert.Single(run.Errors);
+
+        Assert.Equal("QuickSql003", red.Id);
+        Assert.Contains("Code 不是公共可读写的", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("用 [NotMapped] 把它排除出列", red.GetMessage(), StringComparison.Ordinal);
+
+        // 报错时不产出那颗实体的事实，也不产出共用取数口：否则被挡住的仍是一份编不过的源码。
+        Assert.Empty(run.AddedSources);
     }
 
     [Fact]
-    public void Aot_strict_mode_promotes_quicksql003_to_warning_not_error()
+    public void An_entity_without_a_mappable_property_reds()
     {
-        // 严格档把「没被生成」升成编译期看得见的 Warning；仍是 Warning 不是 Error——
-        // G2 兜底是合法路径，要不要红由消费方的 TreatWarningsAsErrors 裁。
-        var run = CompileTimeProbe.Probe(DerivedEntitySource, aotStrict: true);
+        var red = Assert.Single(CompileTimeProbe.Probe(NoColumnEntitySource).Errors);
 
-        var warning = Assert.Single(run.Diagnostics, static d => d.Id == "QuickSql003");
+        Assert.Equal("QuickSql003", red.Id);
+        Assert.Contains("没有可映射的公共属性", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("摘掉 [Table]", red.GetMessage(), StringComparison.Ordinal);
+    }
 
-        Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
-        Assert.Empty(run.Errors);
+    [Fact]
+    public void A_generic_entity_reds()
+    {
+        var red = Assert.Single(CompileTimeProbe.Probe(GenericEntitySource).Errors);
+
+        Assert.Equal("QuickSql003", red.Id);
+        Assert.Contains("泛型实体", red.GetMessage(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_private_nested_entity_reds_because_generated_code_cannot_see_it()
+    {
+        var run = CompileTimeProbe.Probe(PrivateNestedEntitySource);
+
+        var red = Assert.Single(run.Errors);
+
+        Assert.Equal("QuickSql003", red.Id);
+        Assert.Contains("对生成的源码不可见", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("public 或 internal", red.GetMessage(), StringComparison.Ordinal);
+
+        // 报错时不产出那颗实体的事实：产出的读写口引用着一个它看不见的类型，必然编不过。
+        Assert.DoesNotContain("QuickSqlGeneratedOuter_Inner.g.cs", run.AddedSources);
+    }
+
+    [Fact]
+    public void An_entity_nested_in_a_generic_container_is_refused_as_a_generic_entity()
+    {
+        // 嵌在 Holder<T> 里的 Inner 自己也带着那颗类型参数，所以它落在"泛型实体"那一格 —— 生成的 typeof
+        // 写不出 Open 类型，与顶层泛型实体是同一种编不过。
+        var red = Assert.Single(CompileTimeProbe.Probe(GenericContainerSource).Errors);
+
+        Assert.Equal("QuickSql003", red.Id);
+        Assert.Contains("泛型实体", red.GetMessage(), StringComparison.Ordinal);
+    }
+
+    // ---------- QuickSql007：默认值不在字面量档 ----------
+
+    /// <summary>值域那一格在生成期就判：收不下的默认值只拒它自己那一格，其余各列照常生成。
+    /// 与 <c>DefaultValueTests</c> 那两颗收尾期的拒绝是一对 —— 那边量的是生成器放得过去的坏形状。</summary>
+    [Fact]
+    public void A_default_value_outside_the_literal_domain_reds_and_the_rest_of_the_entity_still_generates()
+    {
+        var run = CompileTimeProbe.Probe(NonLiteralDefaultSource);
+
+        var red = Assert.Single(run.Errors);
+
+        Assert.Equal("QuickSql007", red.Id);
+        Assert.Equal(DiagnosticSeverity.Error, red.Severity);
+        Assert.Contains("常量字面量档", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("DateTime", red.GetMessage(), StringComparison.Ordinal);
+
+        // 落点是被拒的那一列（成员声明上），而那一颗实体的其余产出照旧在。
+        Assert.Equal("CreatedAt", CompileTimeProbe.TextAt(red));
+        Assert.Contains("QuickSqlGeneratedDatedRow.g.cs", run.AddedSources);
+    }
+
+    // ---------- 第三族：应用给值的并发列靠构造器实参声明 ----------
+
+    /// <summary>这一格曾经只读具名实参，而 <c>[ConcurrencyToken(true)]</c> 给的是构造器实参 —— 于是第三族
+    /// 在生成的那一份上悄悄缺席，症状是"非整型并发列没有可用的令牌维护方式"。读取器换了来源之后
+    /// 它才在 <c>ConcurrencyTokenTests</c> 里现形，这里把实参的来路钉住。</summary>
+    [Fact]
+    public void The_constructor_argument_of_a_concurrency_token_declares_the_app_set_family()
+    {
+        var run = CompileTimeProbe.Probe(AppSetTokenSource);
+
+        Assert.Empty(run.Diagnostics);
+
+        var facts = run.Text("QuickSqlGeneratedStampedLine.g.cs");
+
+        // 两颗都是并发列，只有构造器实参是 true 的那一颗进第三族。
+        Assert.Equal(2, Count(facts, "IsConcurrencyToken = true,"));
+        Assert.Equal(1, Count(facts, "AppSetsValue = true,"));
+    }
+
+    // ---------- 有基类：照常生成 ----------
+
+    [Fact]
+    public void An_entity_with_a_base_class_is_generated_with_base_columns_first()
+    {
+        var run = CompileTimeProbe.Probe(DerivedEntitySource);
+
+        Assert.Empty(run.Diagnostics);
+
+        // 列序是「基类的列先建、派生类的列后建」：从产出的事实里按出现先后读。
+        var facts = run.Text("QuickSqlGeneratedShipmentLine.g.cs");
+        var id = facts.IndexOf("MemberName = \"Id\"", StringComparison.Ordinal);
+        var carrier = facts.IndexOf("MemberName = \"Carrier\"", StringComparison.Ordinal);
+
+        Assert.True(id >= 0 && carrier > id, "基类列必须排在派生列之前");
+    }
+
+    [Fact]
+    public void A_derived_member_hiding_a_base_member_wins_and_the_base_one_is_dropped()
+    {
+        var run = CompileTimeProbe.Probe(HidingMemberSource);
+
+        Assert.Empty(run.Diagnostics);
+
+        var facts = run.Text("QuickSqlGeneratedHidingLine.g.cs");
+
+        // 同名成员只留最派生的那一个声明，且它就是那一列（不会出现两列同名）。
+        Assert.Equal(1, Count(facts, "MemberName = \"Code\""));
+        Assert.Contains("ClrType = typeof(global::System.Int64)", facts, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Class_level_attributes_on_a_base_class_flow_to_the_derived_entity()
+    {
+        var run = CompileTimeProbe.Probe(InheritedAttributeSource);
+
+        Assert.Empty(run.Diagnostics);
+
+        var facts = run.Text("QuickSqlGeneratedAuditedOrder.g.cs");
+
+        // 基类上的 [Index] 与 [Description] 对派生实体生效：基类挂注解的那些列本来就是它的列。
+        // 表备注是 TableInfo 的第五颗位置参数，所以这里钉的是那一句实参的尾巴。
+        Assert.Contains("\"CreatedAt\"", facts, StringComparison.Ordinal);
+        Assert.Contains("IndexFacts(null, [\"CreatedAt\"]", facts, StringComparison.Ordinal);
+        Assert.Contains(", \"审计过的订单\")", facts, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_override_without_attributes_keeps_the_attributes_of_the_declaration_it_overrides()
+    {
+        var run = CompileTimeProbe.Probe(OverrideInheritsAttributeSource);
+
+        Assert.Empty(run.Diagnostics);
+
+        var facts = run.Text("QuickSqlGeneratedStrictLine.g.cs");
+
+        // 基类写了 [StringLength(16)]，override 自己一个注解都没挂：长度不该在半路丢掉。
+        Assert.Contains("MaxChars = 16", facts, StringComparison.Ordinal);
+        Assert.Contains("[StringLength(16)]", facts, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_lookup_registers_itself_through_a_module_initializer()
+    {
+        var run = CompileTimeProbe.Probe(CleanEntitySource);
+
+        var lookup = run.Text("QuickSqlGeneratedMetadata.g.cs");
+
+        // 登记是自动的：取数口与实体清单由模块初始化器交进进程级的登记表，调用方不必手递。
+        Assert.Contains("[global::System.Runtime.CompilerServices.ModuleInitializerAttribute]", lookup, StringComparison.Ordinal);
+        Assert.Contains("GeneratedEntityRegistry.Register(TryGet, Types)", lookup, StringComparison.Ordinal);
+        Assert.Contains("typeof(global::CompileTimeSamples.CleanOrder)", lookup, StringComparison.Ordinal);
     }
 
     // ---------- QuickSql006：抽象实体不可实例化 ----------
@@ -134,7 +302,7 @@ public sealed class GeneratorDiagnosticTests
         Assert.Contains("`new T()`", error.GetMessage(), StringComparison.Ordinal);
         Assert.Contains("class AbstractEntity", CompileTimeProbe.TextAt(error), StringComparison.Ordinal);
 
-        // 这不是可退回 G2 的提示级形状：错误之外不能再产出实体事实或共用 lookup，
+        // 错误之外不能再产出实体事实或共用 lookup，
         // 否则被诊断挡住的仍是一份包含 `new AbstractEntity()` 的无效源码。
         Assert.DoesNotContain(run.Diagnostics, static d => d.Id == "QuickSql003");
         Assert.Empty(run.AddedSources);
@@ -159,7 +327,17 @@ public sealed class GeneratorDiagnosticTests
     [InlineData(ConflictingLengthsSource)]
     [InlineData(IndexOnUnmappedMemberSource)]
     [InlineData(BadForeignKeySource)]
+    [InlineData(PrivateCtorEntitySource)]
+    [InlineData(NoColumnEntitySource)]
+    [InlineData(GenericEntitySource)]
+    [InlineData(PrivateNestedEntitySource)]
+    [InlineData(GenericContainerSource)]
+    [InlineData(NonLiteralDefaultSource)]
+    [InlineData(AppSetTokenSource)]
     [InlineData(DerivedEntitySource)]
+    [InlineData(HidingMemberSource)]
+    [InlineData(InheritedAttributeSource)]
+    [InlineData(OverrideInheritsAttributeSource)]
     [InlineData(AbstractEntitySource)]
     [InlineData(CleanEntitySource)]
     public void Every_negative_sample_is_valid_c_sharp_before_the_generator_is_queried(string source)
@@ -169,15 +347,41 @@ public sealed class GeneratorDiagnosticTests
         Assert.Empty(CompileTimeProbe.Probe(source).CsErrors);
     }
 
-    // ---------- 内存里驱动生成器 ----------
-    // 量具本体在 CompileTimeProbe（与 XmlDocCommentTests 共用一份 TPA 引用装配）。
+    // ---------- 运行期那一半：手拼事实，直接交给收尾器 ----------
 
+    static ColumnFacts Column(string member) => new()
+    {
+        MemberName = member,
+        ClrType = typeof(int),
+        ColumnName = member,
+        ColumnNameLayer = MetadataLayer.Convention,
+        ColumnNameNote = "约定：属性名",
+        MaxChars = null,
+        LengthNote = "未声明，交给 provider 默认",
+        IsNullable = false,
+        NullableNote = "值类型非 Nullable ⇒ 非空列",
+        IsPrimary = member == "Id",
+    };
 
-    // ---------- 源文本：前五份与运行期那五个真类型一一对应 ----------
+    static EntityContract Finish(string table, IReadOnlyList<ColumnFacts> columns,
+        IReadOnlyList<IndexFacts>? indexes = null, IReadOnlyList<RelationshipFacts>? relationships = null)
+        => EntityContractFactory.Build(typeof(GeneratorDiagnosticTests), new TableInfo(null, table), columns,
+            indexes ?? [], relationships ?? [], Provider.Types);
+
+    static int Count(string text, string needle)
+    {
+        var count = 0;
+
+        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + 1, StringComparison.Ordinal))
+            count++;
+
+        return count;
+    }
+
+    // ---------- 源文本 ----------
     //
-    // 类名必须与真类型相同（消息里带名字，「两侧字符串相等」靠这个成立），所以全部放进
-    // CompileTimeSamples 命名空间 —— 简单名相同而全名不同，不会与本项目那几个真类型撞。
-    // AbstractEntity 没有运行期真类型：它是不可实例化的形状，只验编译期诊断与零产出。
+    // 类名与本项目那几个真类型不必相同（消息里带名字，但这里没有运行期真类型要对拍），
+    // 不过仍然全部放进 CompileTimeSamples 命名空间：简单名相同而全名不同，不与真类型撞。
 
     const string ConflictingLengthsSource = CompileTimeProbe.Header + """
         [Table("ConflictingLengths")]
@@ -211,6 +415,91 @@ public sealed class GeneratorDiagnosticTests
         }
         """;
 
+    const string PrivateCtorEntitySource = CompileTimeProbe.Header + """
+        [Table("QuickSqlPrivateCtor")]
+        public class PrivateCtorEntity
+        {
+            private PrivateCtorEntity() { }
+
+            public int Id { get; set; }
+        }
+        """;
+
+    static string RestrictedWriteEntitySource(string codeMember) => CompileTimeProbe.Header + """
+        [Table("QuickSqlRestrictedWrite")]
+        public class RestrictedWriteEntity
+        {
+            public int Id { get; set; }
+
+        """ + "    " + codeMember + "\n}\n";
+
+    const string NoColumnEntitySource = CompileTimeProbe.Header + """
+        [Table("QuickSqlNoColumn")]
+        public class NoColumnEntity
+        {
+            public int Id => 1;
+
+            public string? Computed => "x";
+        }
+        """;
+
+    const string GenericEntitySource = CompileTimeProbe.Header + """
+        [Table("QuickSqlGenericHolder")]
+        public class GenericHolder<T>
+        {
+            public int Id { get; set; }
+
+            public T? Payload { get; set; }
+        }
+        """;
+
+    const string PrivateNestedEntitySource = CompileTimeProbe.Header + """
+        public static class Outer
+        {
+            [Table("QuickSqlPrivateNested")]
+            private sealed class Inner
+            {
+                public int Id { get; set; }
+            }
+        }
+        """;
+
+    const string GenericContainerSource = CompileTimeProbe.Header + """
+        public class Holder<T>
+        {
+            [Table("QuickSqlGenericNested")]
+            public sealed class Inner
+            {
+                public int Id { get; set; }
+            }
+        }
+        """;
+
+    const string NonLiteralDefaultSource = CompileTimeProbe.Header + """
+        [Table("QuickSqlDatedRow")]
+        public class DatedRow
+        {
+            public int Id { get; set; }
+
+            [DefaultValue(typeof(System.DateTime), "2026-01-01")]
+            public System.DateTime CreatedAt { get; set; }
+        }
+        """;
+
+    const string AppSetTokenSource = CompileTimeProbe.Header + """
+        [Table("QuickSqlStampedLine")]
+        public class StampedLine
+        {
+            public int Id { get; set; }
+
+            [ConcurrencyToken]
+            public int Version { get; set; }
+
+            [ConcurrencyToken(true)]
+            public System.DateTime? CheckedAt { get; set; }
+        }
+        """;
+
     const string DerivedEntitySource = CompileTimeProbe.Header + """
         public class ShipmentLineBase
         {
@@ -221,6 +510,52 @@ public sealed class GeneratorDiagnosticTests
         public class ShipmentLine : ShipmentLineBase
         {
             public string? Carrier { get; set; }
+        }
+        """;
+
+    const string HidingMemberSource = CompileTimeProbe.Header + """
+        public class HidingLineBase
+        {
+            public string? Code { get; set; }
+        }
+
+        [Table("QuickSqlHidingLine")]
+        public class HidingLine : HidingLineBase
+        {
+            public new long Code { get; set; }
+        }
+        """;
+
+    const string InheritedAttributeSource = CompileTimeProbe.Header + """
+        [Description("审计过的订单")]
+        [Index("CreatedAt")]
+        public class AuditedBase
+        {
+            public int Id { get; set; }
+
+            public System.DateTime CreatedAt { get; set; }
+        }
+
+        [Table("QuickSqlAuditedOrder")]
+        public class AuditedOrder : AuditedBase
+        {
+            public string? Number { get; set; }
+        }
+        """;
+
+    const string OverrideInheritsAttributeSource = CompileTimeProbe.Header + """
+        public abstract class StrictLineBase
+        {
+            public int Id { get; set; }
+
+            [Da.StringLength(16)]
+            public abstract string? Code { get; set; }
+        }
+
+        [Table("QuickSqlStrictLine")]
+        public class StrictLine : StrictLineBase
+        {
+            public override string? Code { get; set; } = "";
         }
         """;
 
@@ -245,19 +580,4 @@ public sealed class GeneratorDiagnosticTests
             public string? Name { get; set; }
         }
         """;
-}
-
-// ---------- 本文件要用的两个真类型 ----------
-//
-// 另外两个（ConflictingLengths / BadFk）已经在 MetadataEquivalenceTests 与
-// RelationshipTests 里，这里不重复声明：那两个文件欠的那句「编译期负样本没有断言口」今天有了断言口，
-// 而它们的类型仍是运行期那一半的唯一现场。下面两个是新形状，此前没有任何用例钉过。
-
-/// <summary>索引点了一个换不成列的成员。<b>这一条此前只有编译期会红、运行期没人跑过</b>：
-/// §14 那一格点名的 <c>QuickSql002</c> 在运行期那一半一直是空的，本版顺手补上。</summary>
-[Table("QuickSqlUnmappedIndex")]
-[Index("Nobody")]
-public class IndexOnUnmappedMember
-{
-    public int Id { get; set; }
 }

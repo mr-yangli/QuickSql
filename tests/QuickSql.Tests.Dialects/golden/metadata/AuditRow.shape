@@ -1,0 +1,10 @@
+table = -.QuickSqlAuditRow comment=-
+split = -
+source = -
+stable = -
+primary = 
+nav = (0)
+coll = (0)
+[0] Actor clr=String col=Actor len=Char:64/128B unicode=True null=True spoken=True key=False identity=False conc=False prec=-/- store=NVARCHAR(64) comment=- origin=Convention: QuickSqlAuditRow.Actor ← 约定：属性名; 长度 ← [QuickColumn(Length=64)]; 可空 ← C# 可空 ⇒ 可空列
+[1] At clr=DateTime col=At len=Char:-/-B unicode=True null=False spoken=True key=False identity=False conc=False prec=-/- store=DATETIME2(3) comment=- origin=Convention: QuickSqlAuditRow.At ← 约定：属性名; 长度 ← 未声明，交给 provider 默认; 可空 ← 值类型非 Nullable ⇒ 非空列
+[2] Detail clr=String col=Detail len=Char:128/256B unicode=True null=True spoken=True key=False identity=False conc=False prec=-/- store=NVARCHAR(128) comment=- origin=Convention: QuickSqlAuditRow.Detail ← 约定：属性名; 长度 ← [QuickColumn(Length=128)]; 可空 ← C# 可空 ⇒ 可空列

@@ -2,7 +2,6 @@ using System.ComponentModel.DataAnnotations.Schema;
 using System.Text;
 using QuickSql;
 using QuickSql.Metadata;
-using QuickSql.Metadata.Fluent;
 using QuickSql.Providers;
 using QuickSql.Schema;
 using QuickSql.Sql;
@@ -23,10 +22,14 @@ public sealed class ApplicationKeyConventionTests
 {
     static readonly IDbProvider Provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);
 
-    /// <summary>装配口关掉那一半的组装根 —— 与 <c>ConcurrencyTokenTests</c> 同一台机器，只多一个形参。</summary>
+    /// <summary>装配口关掉那一半的组装根 —— 与 <c>ConcurrencyTokenTests</c> 同一台机器，只多一个开关。</summary>
     static QuickSqlOrm appKeyOrm()
-        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, null, integralPrimaryKeyAutoIncrement: false)));
+        => new(new QuickSqlOrmOptions
+        {
+            Provider = Provider,
+            ConnectionString = SqlServer.OfflineConnectionString,
+            IntegralPrimaryKeyAutoIncrement = false,
+        });
 
     static InventoryItem row() => new() { Id = 1_987_654_321, Sku = "A-1", Quantity = 2 };
 
@@ -84,19 +87,27 @@ public sealed class ApplicationKeyConventionTests
     {
         // 反向那一半才是"只挪约定"的证据：装配口若把声明一起压掉，
         // 真自增表在这一族库里就没有任何出路，而那正是这条链最不该有的形状。
-        var model = new ModelConfiguration();
-        model.Entity<InventoryItem>().Property(i => i.Id).IsIdentity(true);
+        var orm = appKeyOrm();
 
-        var orm = ormWith(model, integralPrimaryKeyAutoIncrement: false);
-
-        var column = orm.Schemas.Contract<InventoryItem>().Columns.Single(c => c.MemberName == nameof(InventoryItem.Id));
+        var column = orm.Schemas.Contract<DeclaredIdentityRow>().Columns.Single(c => c.MemberName == nameof(DeclaredIdentityRow.Id));
         Assert.True(column.IsIdentity);
 
         // 声明赢的具体形状：列清单里没有 Id，而回填那一格有。
-        var insert = orm.Insert(row());
+        var insert = orm.Insert(new DeclaredIdentityRow { Sku = "A-1" });
 
         Checks.Absent("[Id]", insert.ToSql());
         Checks.Has("OUTPUT inserted.[Id]", insert.ExplainKeys().ToSql());
+    }
+
+    /// <summary>声明说了"归库给号"的靶：与 <see cref="GivenKeyRow"/> 对称，那一边说的是"不"。</summary>
+    [Table("QuickSqlDeclaredIdentityRow")]
+    public class DeclaredIdentityRow
+    {
+        [QuickColumn(IsIdentity = TriState.Yes)]
+        public int Id { get; set; }
+
+        [QuickColumn(Length = 32)]
+        public string? Sku { get; set; }
     }
 
     // ── 声明说"不是"那一半（与上面三颗对称）──────────────────────────
@@ -135,6 +146,7 @@ public sealed class ApplicationKeyConventionTests
     }
 
     /// <summary>命名约定 + 声明说不是的靶实体（不写 <c>[Key]</c>，键那一半故意留给约定）。</summary>
+    [Table("QuickSqlGivenKeyRow")]
     public class GivenKeyRow
     {
         [QuickColumn(IsIdentity = TriState.No)]
@@ -172,10 +184,6 @@ public sealed class ApplicationKeyConventionTests
         // 默认档照旧发那一格 —— 这一颗是装配声明，不是把 IDENTITY 从库里删掉。
         Checks.Has("[Id] INT IDENTITY(1,1) NOT NULL", Ddl(SqlServer.Orm()));
     }
-
-    static QuickSqlOrm ormWith(ModelConfiguration model, bool integralPrimaryKeyAutoIncrement)
-        => new(new QuickSqlOrmOptions { Provider = Provider, ConnectionString = SqlServer.OfflineConnectionString },
-            new EntitySchemaRegistry(new ContractResolver(Provider, model, integralPrimaryKeyAutoIncrement)));
 
     static string Ddl(QuickSqlOrm orm)
     {
