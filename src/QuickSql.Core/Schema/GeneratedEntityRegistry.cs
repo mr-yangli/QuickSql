@@ -71,15 +71,20 @@ public static class GeneratedEntityRegistry
             {
                 var replaced = new Entry[_entries.Length];
                 _entries.CopyTo(replaced, 0);
-                replaced[Array.IndexOf(replaced, sameSource)] = new Entry(lookup, types);
+                replaced[Array.IndexOf(replaced, sameSource)] = new Entry(lookup, (Type[])types.Clone());
                 _entries = replaced;
                 RebuildTypes();
                 return;
             }
 
+            // 自己持有一份副本：生成物里那颗 Types 是 `public static readonly Type[]`——readonly 锁的是引用、
+            // 不是元素，任何宿主都能写进去。下面的 RebuildTypes 每次登记都要重读各条目的清单，若不拷贝，
+            // 一次外部改写就会进进程级清单（登记时刻已经过去的条目也会被连带改写）。
+            var owned = (Type[])types.Clone();
+
             var entries = new Entry[_entries.Length + 1];
             _entries.CopyTo(entries, 0);
-            entries[^1] = new Entry(lookup, types);
+            entries[^1] = new Entry(lookup, owned);
             _entries = entries;
             RebuildTypes();
         }
