@@ -200,12 +200,13 @@ public sealed class GeneratedEntityRegistryTests
         Assert.Equal(types.Count, types.Distinct().Count());
     }
 
-    /// <summary>同一颗型被第二份取数口再带一遍，不许把进程级清单撑出重复项。判据落在<b>型</b>上而不是
-    /// <b>委托身份</b>上：手工包一层 lambda 就是另一颗委托（Method 与 Target 都不等），旧判据挡不住它，
-    /// 而清单唯一的消费者按它逐张表动工——Script 档会重复发同一句 CREATE TABLE。
-    /// 上面那颗"清单无重复项"的断言在旧实现上是恒真的（全仓没人调过 Register 第二次），这一颗才是它的下家。</summary>
+    /// <summary>两个来源抢同一颗 CLR 类型 → 当场拒，不按登记次序静默取胜。这一格的依据与备份线那颗
+    /// <c>GeneratedEntityCatalog</c> 相同：两份事实的表名与列清单可以不同，"取哪一份"取决于哪个程序集先登记,
+    /// 而那正是改名重构会动的东西——建出来的表跟着换姓，症状推迟到第一次写入或第一次同步才现形。
+    /// 旧判据只比委托身份（Method + Target），手工包一层 lambda 就绕过它，把同一颗型撑进清单两遍，
+    /// Script 档于是对同一张表重复发 CREATE TABLE。<b>这一颗在旧实现上会红</b>（旧代码不抛，而是撑出重复项）。</summary>
     [Fact]
-    public void A_second_registration_carrying_an_already_listed_type_adds_no_duplicate()
+    public void A_second_source_claiming_an_already_listed_type_is_refused_rather_than_won_by_order()
     {
         var before = GeneratedEntityRegistry.Types.Count;
 
@@ -216,9 +217,10 @@ public sealed class GeneratedEntityRegistryTests
             return false;
         };
 
-        // 同一颗型在一份登记里出现两次，且这颗型本来就在册（Order 由 Tests.Common 的模块初始化器带进来）。
-        GeneratedEntityRegistry.Register(wrapper, typeof(Order), typeof(Order));
+        // Order 由 QuickSql.Tests.Common 的模块初始化器报过；这颗 wrapper 是另一个来源，抢同一颗型。
+        var raised = Assert.Throws<InvalidOperationException>(() => GeneratedEntityRegistry.Register(wrapper, typeof(Order)));
 
+        Assert.Contains("两个来源", raised.Message, StringComparison.Ordinal);
         Assert.Equal(before, GeneratedEntityRegistry.Types.Count);
         Assert.Equal(1, GeneratedEntityRegistry.Types.Count(static type => type == typeof(Order)));
     }

@@ -28,8 +28,9 @@ public static class GeneratedEntityRegistry
 
     static volatile ReadOnlyCollection<Type> _types = Array.Empty<Type>().AsReadOnly();
 
-    /// <summary>登记一份取数口与它覆盖的实体清单。模块初始化器一个模块只跑一次；这里再挡一道是因为
-    /// 同一颗取数口被手工登记第二遍时清单会跟着长一倍，而清单的消费者（结构同步）按它逐张表动工。</summary>
+    /// <summary>登记一份取数口与它覆盖的实体清单。模块初始化器一个模块只跑一次；这里再挡两道，因为
+    /// 清单唯一的消费者（结构同步）按它逐张表动工：<b>同一来源重登记是替换（幂等）</b>，
+    /// <b>两个来源抢同一颗型当场抛</b>（不按登记次序静默取胜）。全程零反射：只有委托身份与类型引用。</summary>
     public static void Register(GeneratedEntityLookup lookup, params Type[] types)
     {
         ArgumentNullException.ThrowIfNull(lookup);
@@ -37,37 +38,63 @@ public static class GeneratedEntityRegistry
 
         lock (Gate)
         {
+            Entry? sameSource = null;
+
             foreach (var existing in _entries)
             {
+                // 同一颗型由<b>两个不同来源</b>各报一份事实 → 当场抛，不按登记顺序取胜。
+                // 理由与备份线那颗目录一致：这一格没有"取哪一份都对"的序——两份事实的表名与列清单
+                // 可以不同，取胜次序取决于程序集登记的先后，而那正是改名重构会动的东西；建出来的表
+                // 跟着换姓，症状推迟到第一次写入或第一次同步才现形。
                 if (existing.Lookup.Method == lookup.Method && ReferenceEquals(existing.Lookup.Target, lookup.Target))
-                    return;
+                {
+                    sameSource = existing;
+                    continue;
+                }
+
+                foreach (var type in types)
+                    foreach (var claimed in existing.Types)
+                        if (claimed == type)
+                            throw new InvalidOperationException(
+                                $"实体 {type.FullName} 被两个来源同时登记进生成事实登记表：已登记的一方与本方。" +
+                                "一颗 CLR 类型只属于一个程序集、只该有一份生成事实；同时出现两份说明有程序集" +
+                                "把别人的实体报进了自己的清单（或手工登记时递错了取数口）。" +
+                                "取哪一份取决于登记次序，而那是改名重构会动的东西，所以这里不当作可以静默裁决的冲突。");
+            }
+
+            // 同一来源重登记是<b>替换</b>（幂等）：模块初始化跑过一次之后，宿主在组装根再显式调一次
+            // 是合法组合，而同一座程序集对同一颗类型只可能有一份生成事实。
+            if (sameSource is not null)
+            {
+                var replaced = new Entry[_entries.Length];
+                _entries.CopyTo(replaced, 0);
+                replaced[Array.IndexOf(replaced, sameSource)] = new Entry(lookup, types);
+                _entries = replaced;
+                RebuildTypes();
+                return;
             }
 
             var entries = new Entry[_entries.Length + 1];
             _entries.CopyTo(entries, 0);
             entries[^1] = new Entry(lookup, types);
-
-            // 清单按「型」去重，不是按「委托」去重：一颗 Type 只属于一个程序集，所以同一颗型被第二份
-            // 取数口再带一遍只有两种来路——同一份事实登记了两遍（手工包一层 lambda 就绕过上面那道委托
-            // 身份判据），或者根本不该发生。判据只看委托身份时前一种会把清单撑出重复项，而唯一的消费者
-            // 按它逐张表动工：Script 档会重复发同一句 CREATE TABLE。
-            var known = new HashSet<Type>(_types);
-            var fresh = new List<Type>(types.Length);
-
-            foreach (var type in types)
-                if (known.Add(type))
-                    fresh.Add(type);
-
             _entries = entries;
-
-            if (fresh.Count > 0)
-            {
-                var merged = new Type[_types.Count + fresh.Count];
-                _types.CopyTo(merged, 0);
-                fresh.CopyTo(merged, _types.Count);
-                _types = merged.AsReadOnly();
-            }
+            RebuildTypes();
         }
+    }
+
+    /// <summary>清单 = 各条目所报类型的并集，按登记先后。逐型去重只是兜底（跨来源的重复在 Register
+    /// 入口就已经抛了），这里保证的是"清单里不会同时躺着两颗一模一样的型"——Script 档按它逐张表动工。</summary>
+    static void RebuildTypes()
+    {
+        var known = new HashSet<Type>();
+        var list = new List<Type>();
+
+        foreach (var entry in _entries)
+            foreach (var type in entry.Types)
+                if (known.Add(type))
+                    list.Add(type);
+
+        _types = list.AsReadOnly();
     }
 
     /// <summary>按运行期 Type 取生成事实。命中即返回；未命中交回 false——那个实体不在任何已登记的程序集里，
