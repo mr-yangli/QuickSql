@@ -77,8 +77,15 @@ public sealed class GeneratedContractTests
         if (Environment.GetEnvironmentVariable(Golden.UpdateSwitch) == "update")
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, produced);
-            return;
+
+            // 盘上那份 .shape 是从第一行 table= 开头的（对比两侧都 .Trim()，前导空行不进判定）。
+            // 写回去时必须剔掉它，否则 update 一跑就给每份基线添一个前导空行——31 颗凭空多出的 diff，
+            // 看起来像契约变了，实际是量具自己不安分。
+            File.WriteAllText(path, produced.TrimStart('\n'));
+
+            // 同 Golden.Verify：写盘这一跑没比过一个字节，记跳过不记通过。三十一颗元数据基线
+            // 从前在 update 档是一串安静的绿。
+            Assert.Skip($"{Golden.UpdateSwitch}=update：本次重写基线 metadata/{clrType.Name}.shape，不做比对。");
         }
 
         Assert.True(File.Exists(path),

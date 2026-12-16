@@ -45,7 +45,10 @@ static class Golden
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, produced);
-            return;
+
+            // 写盘之后必须<b>跳过</b>而不是通过：这一跑里一个字节都没比过，记成绿就是把"重写基线"
+            // 这件事伪装成"基线成立"。整册在 update 档因此是一串显式跳过，不是满屏绿。
+            Assert.Skip($"{UpdateSwitch}=update：本次重写基线 {provider}/{name}.sql，不做比对。");
         }
 
         Assert.True(File.Exists(path), $"缺少黄金样本 {provider}/{name}.sql。先用 {UpdateSwitch}=update 生成，人工确认每条 SQL 确实正确，再提交基线。");

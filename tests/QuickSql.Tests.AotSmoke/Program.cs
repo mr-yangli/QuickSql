@@ -5,7 +5,9 @@
 // 模块初始化器在 Native AOT 下的行为与 JIT 档一致，但只有真的发布一次才算量过：这一颗就是那次发布。
 // IncludeMany 的集合缝合走生成的集合委托（造表/追加/写回都是强类型 lambda，零 MakeGeneric/零表达式树/零
 // Expression.New(List<T> ctor)），在本闸里是断言：List<T> 公共写口这一档 AOT 全裁剪下也跑得动（字面 new 裁剪看得见）。
-// protected set / 只读 / 数组等其余形状仍退回 MemberAccessors（反射边界），不在本闸靶子形状里，生成器保守不镜像。
+// 标量列的 protected set / init 自 G2 退场起是 QuickSql003 编译期拒绝（那颗实体根本不生成），不再是"退回反射"
+// 的一形；这里说的是**导航**那一族的其余形状——只读集合、非追加集合（数组 / IEnumerable）、受限写口的导航——
+// 仍走 MemberAccessors 的启动期编译委托（反射边界），不在本闸靶子形状里，生成器保守不镜像。
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Text;
 using Microsoft.Data.Sqlite;
