@@ -532,4 +532,32 @@ public sealed class IncludeManyChainTests
     {
         public IReadOnlyList<ShopCert> Certs { get; } = [];
     }
+
+    /// <summary>集合位在场、却被 <c>[NotMapped]</c> 摘出契约的那一形：只当"契约上没有这根集合边"的靶子。
+    /// 与备份线那颗 <c>BagRow</c> 同形，但<b>必须带 <c>[Table]</c></b>——反射兜底退场之后，不带注解的实体
+    /// 在 <c>Contract</c> 门口就被注册表拒，进不到 IncludeMany 这一格，照搬只会测到另一条错误路径。</summary>
+    [System.ComponentModel.DataAnnotations.Schema.Table("QuickSqlBaggedRow")]
+    internal sealed class BaggedRow
+    {
+        public int Id { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public List<ShelfSlot>? Slots { get; set; }
+    }
+
+    /// <summary>IncludeMany 的子型取自父契约的集合边（不再按名 <c>GetProperty</c>），所以"接不上"这一句
+    /// 只能说自己看见了什么：成员名拼错、那是标量、被 <c>[NotMapped]</c> 排除、子型不在册——四种成因
+    /// 在契约里是同一个形状，就同一个说法，并附当前在册的集合导航名单。旧那两句「实体 X 上没有名为 Y 的属性」
+    /// 与「不是集合类型」是在谎称看过 CLR 属性表。</summary>
+    [Fact]
+    public void A_missing_collection_edge_blames_the_contract_not_the_property_table()
+    {
+        var failure = Checks.Raised<QuickSqlException>(
+            () => orm().Select<BaggedRow>().IncludeMany(b => b.Slots!).ToSql());
+
+        Checks.Has("契约上找不到集合导航边 Slots", failure.Message);
+        Checks.Has("当前在册的集合导航：（无", failure.Message);
+        Checks.Absent("没有名为", failure.Message);
+        Checks.Absent("不是集合类型", failure.Message);
+    }
 }
