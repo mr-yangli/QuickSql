@@ -49,7 +49,19 @@ public sealed class SchemaSyncer
     /// 那座集群落库，缺省集群那张顺序与原样（不声明集群的实体全在一趟里、一条连接上）。
     /// policy 取 SchemaSyncPolicy（Execute 直接执行 / Script 只生成不执行 / Disabled 返回空结果）。
     /// 交回同步结果：已创建的表、已补的列/改的列/发的备注/建的索引，以及 NotJudged 与 Refused 两份给人看的清单。</summary>
-    public async Task<SchemaSyncResult> SyncAsync(SchemaSyncPolicy policy, CancellationToken ct = default)
+    public Task<SchemaSyncResult> SyncAsync(SchemaSyncPolicy policy, CancellationToken ct = default)
+        => SyncAsync(policy, scope: null, ct);
+
+    /// <summary>按策略同步表结构。一次调用 = 在册的每座集群各一趟：每张表按它自己声明的那座集群落库，
+    /// 缺省集群那张顺序与原样（不声明集群的实体全在一趟里、一条连接上）。
+    /// policy 取 SchemaSyncPolicy（Execute 直接执行 / Script 只生成不执行 / Disabled 返回空结果）。
+    /// 交回同步结果：已创建的表、已补的列/改的列/发的备注/建的索引，以及 NotJudged 与 Refused 两份给人看的清单。
+    /// <para><paramref name="scope"/> 非 null 时<b>只同步点名的那几张</b>，下面那两步回退都跳过。
+    /// 这一格是"多库同进程"的出口：进程级清单是全量的，里面可能有别的宿主、别的集群登记的实体，
+    /// 把它们交给一座没配那座集群的库，同步会在入口抛「集群 X 不在册」——13 篇 §6 记的是现场真撞过的
+    /// 那一次（消息与成因都在），不是推测。一座库各递自己那份筛过的清单，比让全量清单替它决定范围更准。
+    /// 空清单按"这一趟什么都不建"处理，与"一张都没摸过"那一档不同。</para></summary>
+    public async Task<SchemaSyncResult> SyncAsync(SchemaSyncPolicy policy, IReadOnlyList<Type>? scope, CancellationToken ct = default)
     {
         if (policy == SchemaSyncPolicy.Disabled)
             return SchemaSyncResult.Empty;
@@ -57,9 +69,9 @@ public sealed class SchemaSyncer
         // 已经摸过几张表就同步那几张。一张都没摸过（启动期"先同步后使用"的常见顺序）时改问全部生成实体：
         // 那份清单在编译期就齐全，不必靠"先碰一次契约"才枚举得到——否则这一趟静默交回 Empty，
         // 症状是运行期"表不存在"。
-        var types = _schemas.RegisteredTypes is { Count: > 0 } touched
+        var types = scope ?? (_schemas.RegisteredTypes is { Count: > 0 } touched
             ? touched
-            : _schemas is IGeneratedEntityTypes generated ? generated.GeneratedTypes : [];
+            : _schemas is IGeneratedEntityTypes generated ? generated.GeneratedTypes : []);
 
         if (types.Count == 0)
             return SchemaSyncResult.Empty;

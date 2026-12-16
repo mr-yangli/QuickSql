@@ -10,6 +10,10 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
 
 ## 未发布
 
+### 新增
+
+- **同步范围可以筛：`orm.SyncStructure(scope)` / `SyncStructureAsync(scope, ct)`**（2026-12-16，G2 退场的收尾）：`scope` 传一份 `IReadOnlyList<Type>` 就只同步点名的那几张实体，`SchemaSyncer` 里"摸过哪几张"与"问进程级全量清单"那两步回退整个跳过；传 `null` 即沿用既有口径，行为逐字不变。这一格填的是反射兜底退场后留下的真口子——进程级登记表是**按程序集到齐的，不按库分**，所以多库同进程的宿主拿到的是别人的清单：里面只要有一颗声明了本库没配的 `[DataSource]` 集群，同步在入口就抛 `集群 report 不在册（在册的是 main）`。**这不是推演**：备份线上有一条现场撞过的账（`b15fb44`），本笔把那句并回 13 篇 §6 并给出口。13 篇同时写明"每座库各递一份筛过的清单"，而不是把 Shared 那份全量交给每一座。判据：新增离线用例 `Scoped_SyncBuildsOnlyTheNamedEntities`（只建点名的那一张、DDL 里没有全量清单上的别的表）；红证是把 `scope` 置为忽略后当场红——建出一整批表。
+
 ### 变更
 
 - **P1 性能批落地：读侧四项 + 写侧两项（变体记忆化、读侧参数表、DTO 零装箱、原生 SQL 形状缓存、SaveChanges 删除合批、同掩码 UPDATE 文本复用）**（2026-11-30，性能/低分配倡议）：六项均已静态核实后动手，BDN 分配见证（计时噪声 ±30–68% 不作判据，以 Alloc Ratio 为准）+ 离线册 1752 全绿 + SQLite 集成 299/0 失败/53 跳过。
@@ -31,6 +35,21 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
 
 ### 修复
 
+- **登记去重按「型」不按「委托身份」，触达承诺的口径收窄（G2 退场的收尾，2026-12-16）**：
+  `GeneratedEntityRegistry.Register` 原来的第二道闸门只比 `lookup.Method` + `ReferenceEquals(Target)`——
+  手工包一层 lambda 就是另一颗委托，挡不住，而进程级清单会因此把同一颗型撑出两份。清单唯一的消费者
+  （`SchemaSyncer`）按它逐张表动工，症状是 **Script 档对同一张表重复发 `CREATE TABLE`**。改为登记时逐型去重
+  （一颗 `Type` 只属于一个程序集，所以"同一颗型被第二份取数口再带一遍"要么是重复登记、要么不该发生）。
+  顺带把先前那颗恒真的空转断言补上真正的下家：旧用例只写 `Count == Distinct().Count()`，而全仓没有一处
+  调用过 `Register` 第二次，那条断言分不出实现有没有去重。
+  另一半是措辞：类注与异常消息③从前写着「.NET 11 实测：连一次 `typeof` 都算」「引用一次它的任何类型即可」，
+  但全仓 `RunModuleConstructor` 0 处、也**没有任何用例覆盖"只 typeof、从不实例化"那一形**（现有 5 处
+  `typeof` 都发生在 Tests.Common 早被别的用例执行过之后）。改成"调一次它的任一成员，或在装配口显式递一份
+  取数口"，并把"要钉死这一形需要一个 fresh-process 夹具"记进 `plan-g2-exit` §1.3——**没有测过的话不当保证写**。
+  判据：`A_second_registration_carrying_an_already_listed_type_adds_no_duplicate` 在旧判据上红（清单被撑出
+  重复项）、复原后绿；方言册 **1784/0 失败**；SQLite 集成 **297/0/53** 未动；`QuickSql.slnx` Release **0 错误**；
+  AOT win-x64 真发布 **12 项 PASS / `failures=0`**；§12.8 门禁 **9 绿 / 4 红 / `EXIT=36`**、回归仍同一处，
+  且本笔 diff 里被扫描的反射 token **0 个**（`git diff` 实测计数）。
 - **文档只打了卷首一句补丁，规范段落整片没跟上 G2 退场（2026-12-16）**：那一笔给设计册加的是**卷首一行总括**（"本条优先于下面全部历史落地记录"），可被读者当现行行为执行的段落并不是落地记录。按"就地改判、原文留在前面"那一式逐处收：
   - **用户篇的正面自相矛盾**：`02-entity-mapping.md` 的约定表写着「`{ get; protected set; }`、`{ get; init; }` 都算有写口，照常映射」与「无参构造器**不问可见性**，`protected X()` 的 ABP/DDD 实体直接可用」，`16-diagnostics-and-faq.md` 的自查清单同一口径——而同两篇另一头说这些形状由 `QuickSql003`（Error）编译期拒。照约定表写实体的用户会编不过。三处改对，并补上今天新增的两格：C# `required` 成员是拒绝形（必填请用 `[Required]`，锁构造请给那颗 public 无参构造器挂 `[SetsRequiredMembers]`），以及受限写口只有**集合导航**那一族还收。02 的诊断清单从前漏 `QuickSql006`、且不认 `QuickSql008`，一并补齐；16 加一条 008 的问答。
   - **能力缺口要说白**：`13-schema-sync.md` §7 那段样例里 `fluent.Entity<Order>().Property(...).HasDefaultValue(3)` 是已删的 API，删掉；而那句「`decimal` 只能走 Fluent」今天读起来像"另有条路"——实情是 **给 decimal 列声明 DDL 默认值今天没有出路**（`decimal` 不是合法的 attribute 实参）。这一格同时补进上面 2026-12-13 那条的 ②。同篇 §7 那句「`G1 ∶ G2` 两侧共用」与 02 那句「要过 DataAnnotations 校验管线」也一起改口（校验只剩 `ContractOnly`/`Off`）。

@@ -200,6 +200,29 @@ public sealed class GeneratedEntityRegistryTests
         Assert.Equal(types.Count, types.Distinct().Count());
     }
 
+    /// <summary>同一颗型被第二份取数口再带一遍，不许把进程级清单撑出重复项。判据落在<b>型</b>上而不是
+    /// <b>委托身份</b>上：手工包一层 lambda 就是另一颗委托（Method 与 Target 都不等），旧判据挡不住它，
+    /// 而清单唯一的消费者按它逐张表动工——Script 档会重复发同一句 CREATE TABLE。
+    /// 上面那颗"清单无重复项"的断言在旧实现上是恒真的（全仓没人调过 Register 第二次），这一颗才是它的下家。</summary>
+    [Fact]
+    public void A_second_registration_carrying_an_already_listed_type_adds_no_duplicate()
+    {
+        var before = GeneratedEntityRegistry.Types.Count;
+
+        GeneratedEntityLookup wrapper = static (type, out metadata) =>
+        {
+            metadata = null;
+
+            return false;
+        };
+
+        // 同一颗型在一份登记里出现两次，且这颗型本来就在册（Order 由 Tests.Common 的模块初始化器带进来）。
+        GeneratedEntityRegistry.Register(wrapper, typeof(Order), typeof(Order));
+
+        Assert.Equal(before, GeneratedEntityRegistry.Types.Count);
+        Assert.Equal(1, GeneratedEntityRegistry.Types.Count(static type => type == typeof(Order)));
+    }
+
     [Fact]
     public void An_explicit_lookup_answers_before_the_process_wide_one()
     {

@@ -110,7 +110,7 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IGene
             $"实体 {clrType.Name} 不在生成事实册里：QuickSql 的元数据只来自源生成器，没有反射兜底。" +
             "三种常见原因：① 它没有标 [Table]（System.ComponentModel.DataAnnotations.Schema.TableAttribute）；" +
             "② 编译它的那个项目没把 QuickSql.Generators 挂作 Analyzer（NuGet 装法即挂进编译；仓库内源码引用要写 OutputItemType=\"Analyzer\"）；" +
-            "③ 它在别的程序集里，而那个程序集还没被碰过——引用一次它的任何类型即可。");
+            "③ 它在别的程序集里，而那个程序集还没被执行到——先调一次它的任一成员，或在装配口显式递一份取数口。");
     }
 
     /// <summary>编译期事实 + provider 那一半 = 最终契约。</summary>

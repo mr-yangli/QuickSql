@@ -74,6 +74,24 @@ public sealed class SchemaSyncTests
         }
     }
 
+    /// <summary>筛过的清单只建点名那几张，进程级全量清单一步都不问。这一格是"多库同进程"的出口：
+    /// 本册的登记表里躺着几十个生成实体（Tests.Common 那一批 + 本项目几颗），不筛的口径会把它们
+    /// 全建进同一座库；而现场撞过的那次更狠——全量清单里带着一颗声明了本库没配的 <c>[DataSource]</c>
+    /// 集群的实体时，同步在入口就抛「集群 X 不在册」（13 篇 §6 那句现场账）。</summary>
+    [Fact]
+    public void Scoped_SyncBuildsOnlyTheNamedEntities()
+    {
+        var orm = BuildOrm(SchemaSyncPolicy.Script);
+
+        // 刻意不先碰任何契约：不筛的话这里走的就是"一张都没摸过 → 问进程级清单"那条路。
+        // 传了 scope，这条路必须整个跳过。
+        var result = orm.SyncStructure([typeof(SyncEntity)]);
+
+        Assert.Equal("SYNC_TEST", Assert.Single(result.CreatedTables));
+        Assert.Contains("CREATE TABLE", result.Ddl, StringComparison.Ordinal);
+        Assert.DoesNotContain("QuickSqlOrder", result.Ddl, StringComparison.Ordinal);
+    }
+
     static QuickSqlOrm BuildOrm(SchemaSyncPolicy policy, bool force = false)
     {
         var provider = SqlServer.Provider(SqlServer.NoDriverFactory.Instance);

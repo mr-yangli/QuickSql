@@ -533,7 +533,14 @@ public sealed class QuickSqlOrm
     /// 结果里的 NotJudged 会指名这一句。库里多出来的那条索引默认只进"要人工"清单，
     /// 要它真 DROP 得开 SchemaSyncDropIndexes。非 Development 环境下 Execute 要求 ForceSchemaSync 为 true，
     /// 否则抛 InvalidOperationException。</summary>
-    public async Task<SchemaSyncResult> SyncStructureAsync(CancellationToken ct = default)
+    public Task<SchemaSyncResult> SyncStructureAsync(CancellationToken ct = default)
+        => SyncStructureAsync(scope: null, ct);
+
+    /// <summary>只同步点名的那几张实体的表结构（<paramref name="scope"/> 为 null 即沿用既有口径：
+    /// 摸过的那几张，一张没摸过就问生成清单）。多库同进程时每座库递自己那一份筛过的清单——
+    /// 全量清单里带着别的集群登记的实体时，同步会在入口抛「集群 X 不在册」，理由见
+    /// <c>SchemaSyncer.SyncAsync</c> 的注释与 13 篇 §6 那句现场账。</summary>
+    public async Task<SchemaSyncResult> SyncStructureAsync(IReadOnlyList<Type>? scope, CancellationToken ct = default)
     {
         var policy = Options.SchemaSync;
 
@@ -542,12 +549,16 @@ public sealed class QuickSqlOrm
 
         var syncer = new Core.Schema.SchemaSyncer(Provider, Schemas, Sources, Options.SchemaSyncColumns, Options.SchemaSyncDropIndexes);
 
-        return await syncer.SyncAsync(policy, ct).ConfigureAwait(false);
+        return await syncer.SyncAsync(policy, scope, ct).ConfigureAwait(false);
     }
 
     /// <summary>SyncStructureAsync 的同步壳，与 SaveChanges() 同样的 sync-over-async 形态。</summary>
     public SchemaSyncResult SyncStructure()
         => SyncStructureAsync().GetAwaiter().GetResult();
+
+    /// <summary>只同步点名那几张的同步壳。</summary>
+    public SchemaSyncResult SyncStructure(IReadOnlyList<Type> scope)
+        => SyncStructureAsync(scope).GetAwaiter().GetResult();
 
     // ── 分表建片 ─────────────────────────────────────────────
 

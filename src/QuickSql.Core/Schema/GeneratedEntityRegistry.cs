@@ -3,7 +3,8 @@ using System.Collections.ObjectModel;
 namespace QuickSql.Schema;
 
 /// <summary>进程级的生成事实登记表（§12.7 A）。源生成器在每一份产出过实体事实的程序集里附一颗
-/// [ModuleInitializer]：那个模块第一次被碰到时（.NET 11 实测：连一次 <c>typeof</c> 都算），把本程序集的
+/// [ModuleInitializer]：那个模块被执行到时（口径：调一次它的任一成员；"只 <c>typeof</c> 算不算"这一形
+/// 本仓没有用例钉过，别拿它当保证，见 plan-g2-exit §1.3），把本程序集的
 /// 取数口连同实体清单一并登记到这里。于是默认入口（<c>QuickSqlOrm.Create</c>、<c>AddQuickSqlOrm</c>、
 /// <c>new QuickSqlOrm(options)</c>）不必再让调用方手递取数口，实体分散在多个程序集时也各自到齐。
 /// 这里只有静态委托与只读快照，没有「按名字找类型」那一步，trim/AOT 安全。
@@ -46,12 +47,26 @@ public static class GeneratedEntityRegistry
             _entries.CopyTo(entries, 0);
             entries[^1] = new Entry(lookup, types);
 
-            var merged = new Type[_types.Count + types.Length];
-            _types.CopyTo(merged, 0);
-            types.CopyTo(merged, _types.Count);
+            // 清单按「型」去重，不是按「委托」去重：一颗 Type 只属于一个程序集，所以同一颗型被第二份
+            // 取数口再带一遍只有两种来路——同一份事实登记了两遍（手工包一层 lambda 就绕过上面那道委托
+            // 身份判据），或者根本不该发生。判据只看委托身份时前一种会把清单撑出重复项，而唯一的消费者
+            // 按它逐张表动工：Script 档会重复发同一句 CREATE TABLE。
+            var known = new HashSet<Type>(_types);
+            var fresh = new List<Type>(types.Length);
+
+            foreach (var type in types)
+                if (known.Add(type))
+                    fresh.Add(type);
 
             _entries = entries;
-            _types = merged.AsReadOnly();
+
+            if (fresh.Count > 0)
+            {
+                var merged = new Type[_types.Count + fresh.Count];
+                _types.CopyTo(merged, 0);
+                fresh.CopyTo(merged, _types.Count);
+                _types = merged.AsReadOnly();
+            }
         }
     }
 
