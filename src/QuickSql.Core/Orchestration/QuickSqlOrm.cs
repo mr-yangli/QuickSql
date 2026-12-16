@@ -108,16 +108,6 @@ public sealed class QuickSqlOrm
         Options = options;
         Provider = options.Provider;
         Schemas = schemas;
-        if (schemas is IEntitySchemaConfiguration configuration)
-        {
-            EffectiveIntegralPrimaryKeyAutoIncrement = configuration.IntegralPrimaryKeyAutoIncrement;
-            EffectiveDefaultStringLength = configuration.DefaultStringLength;
-        }
-        else
-        {
-            EffectiveIntegralPrimaryKeyAutoIncrement = options.IntegralPrimaryKeyAutoIncrement;
-            EffectiveDefaultStringLength = options.DefaultStringLength;
-        }
         Aop = options.Aop;
         PagingOrdering = options.PagingOrdering;
         DefaultStringLength = options.DefaultStringLength;
@@ -192,12 +182,9 @@ public sealed class QuickSqlOrm
 
     public PagingOrderingPolicy PagingOrdering { get; }
 
-    /// <summary>Options.DefaultStringLength 的原始回读口。会话模型使用注册表暴露的有效值；
-    /// 自定义注册表可通过 <see cref="IEntitySchemaConfiguration"/> 声明不同的有效宽度。</summary>
+    /// <summary>Options.DefaultStringLength 的原始回读口（观察与诊断用）。真正落进契约的那一颗在注册表里，
+    /// 由它自己的构造入参定；会话模型那一形随 G2 退场一起删了，这里不再替谁"回读有效值"。</summary>
     public int? DefaultStringLength { get; }
-
-    internal bool EffectiveIntegralPrimaryKeyAutoIncrement { get; }
-    internal int? EffectiveDefaultStringLength { get; }
 
     /// <summary>全局过滤器（软删 / 多租户）。一个 orm 实例一份，注册在启动期做完，
     /// 之后读路径、Update / Delete 两条链、批量写链与 SaveChanges 三段都会带上它。它与 Aop 的分工：
@@ -254,12 +241,12 @@ public sealed class QuickSqlOrm
     /// （整句改写钩子要看得见真发射）。Explain/回放路不读这颗缓存，照旧全量 Build。</summary>
     internal System.Collections.Concurrent.ConcurrentDictionary<WriteTextKey, string> WriteTextCache { get; } = new();
 
-    internal QueryEngine RootEngine(Type clrType, ChangeTracker? tracker = null, SessionGate? gate = null, Schema.IEntitySchemaRegistry? schemas = null)
+    internal QueryEngine RootEngine(Type clrType, ChangeTracker? tracker = null, SessionGate? gate = null)
     {
-        var table = NewTableRef(clrType, 0, schemas);
+        var table = NewTableRef(clrType, 0);
         var model = new QueryModel { Tables = [table], Plan = new EntityProjection(0) };
 
-        return new QueryEngine(this, model, tracker, gate: gate, schemas: schemas);
+        return new QueryEngine(this, model, tracker, gate: gate);
     }
 
     /// <summary>造一个会话。这条路上有反射：Activator.CreateInstance 按 Type 找构造函数，所以带 RUC/RDC，
@@ -310,11 +297,9 @@ public sealed class QuickSqlOrm
 
     /// <summary>FROM 序列里的一个表位。别名由位置生成（t0/t1…），
     /// 形参名、重命名重构、nameof 都不影响产出的 SQL。</summary>
-    internal TableRef NewTableRef(Type clrType, int index, Schema.IEntitySchemaRegistry? schemas = null)
+    internal TableRef NewTableRef(Type clrType, int index)
     {
-        // 会话级注册表覆写口（外部传入的实现/替身）。null = 照旧走组装根的注册表
-        // ——没覆写的上下文一颗字节都不多付。
-        var contract = (schemas ?? Schemas).Contract(clrType);
+        var contract = Schemas.Contract(clrType);
 
         return new TableRef(index, AliasAt(index), contract.Table, contract);
     }

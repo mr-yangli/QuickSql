@@ -9,12 +9,8 @@ namespace QuickSql.Tracking;
 /// ——「加载可以反射，调用不行」的分界线画在这里。非线程安全，由 SessionGate 守门：一个会话同一时刻只归
 /// 一个执行流，身份映射与 _byRef 都没有加锁；档登记（_byType/_orderView）按构造并发安全，
 /// 逐实体的账由那颗闸单一在飞保证独占。</summary>
-sealed class ChangeTracker(QuickSqlOrm orm, Schema.IEntitySchemaRegistry? schemas = null) : DbChangeTracker
+sealed class ChangeTracker(QuickSqlOrm orm) : DbChangeTracker
 {
-    /// <summary>会话级注册表覆写（外部传入的实现/替身），null = 没覆写。
-    /// For 造 EntityTracker 时递下去，跟踪侧的契约与读写委托改问这一份。</summary>
-    internal Schema.IEntitySchemaRegistry? Schemas => schemas;
-
     /// <summary>按调用点上的静态类型（Set〈T〉() 的那个 T）分档。键不是 GetType()：派生实例经 Set〈Base〉()
     /// 进会话时写出去的是基类那张表的列，Entries 也得在同一条档里看得见它，两边用同一个键才自洽。
     /// 用 ConcurrentDictionary：档的登记要能与一只已在飞的操作并发（两条分支同时首次 Set），
@@ -135,7 +131,7 @@ sealed class ChangeTracker(QuickSqlOrm orm, Schema.IEntitySchemaRegistry? schema
             if (_byType.TryGetValue(typeof(T), out var known))
                 return (EntityTracker<T>) known;
 
-            var tracker = new EntityTracker<T>(orm, this, schemas);
+            var tracker = new EntityTracker<T>(orm, this);
             _byType[typeof(T)] = tracker;
             _order.Add(tracker);
             _orderView = [.. _order];

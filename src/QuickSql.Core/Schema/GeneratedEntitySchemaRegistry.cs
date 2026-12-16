@@ -23,7 +23,7 @@ public interface IGeneratedEntityTypes
 /// 在编译期报错，运行期等不到它们。</para>
 /// <para>取数口有两个来源：构造时显式递进来的那一份先问（测试替身、手工接线），其次是进程级的
 /// <see cref="GeneratedEntityRegistry"/>——各程序集的模块初始化器自登记，默认入口不必手递。</para></summary>
-public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IEntitySchemaConfiguration, IGeneratedEntityTypes
+public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IGeneratedEntityTypes
 {
     readonly GeneratedEntityLookup? _lookup;
     readonly ITypeMap _types;
@@ -61,10 +61,6 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IEnti
     }
 
     public EntitySchemaOptions Options { get; }
-
-    public bool IntegralPrimaryKeyAutoIncrement => _integralPrimaryKeyAutoIncrement;
-
-    public int? DefaultStringLength => _defaultStringLength;
 
     /// <summary>解析过的实体类型。结构同步在「已经摸过几张表」的那一场按它枚举。</summary>
     public IReadOnlyCollection<Type> RegisteredTypes => _resolved.Keys;

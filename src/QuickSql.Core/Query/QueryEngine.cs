@@ -63,11 +63,6 @@ sealed partial class QueryEngine
     /// 得到的是一句引用了不存在表位的错句。所以每颗 lambda 一份现场（Scout），落地时才延长这一份。</summary>
     readonly IReadOnlyList<NavigationJoin> _navigation;
 
-    /// <summary>会话级模型覆写给的注册表。null = 没覆写，一切契约照旧走组装根那一份——
-    /// 没覆写的上下文与裸链一颗字节都不多付。非 null 时取契约、自动联表造表位、IncludeMany 的
-    /// 子型解析三处都改问这一份，三个口共用同一张"覆写在哪"的判据，不猜。</summary>
-    internal Schema.IEntitySchemaRegistry? Schemas { get; }
-
     /// <summary>会话的那颗并发闸。null 就是根链——根链没有会话，不进闸。
     /// 闸口收在七个公开执行口上（List/Array/Capped/Aggregate/Any/Paged/Stream），
     /// 内部路径（私有 Rows、QueryInBatchesAsync、TotalCount）都不再进闸，
@@ -76,8 +71,7 @@ sealed partial class QueryEngine
 
     public QueryEngine(QuickSqlOrm orm, QueryModel model, ChangeTracker? tracker = null,
         IReadOnlyList<Type>? ignoredFilters = null, GroupingShape? grouping = null,
-        IReadOnlyList<NavigationJoin>? navigation = null, SessionGate? gate = null,
-        Schema.IEntitySchemaRegistry? schemas = null)
+        IReadOnlyList<NavigationJoin>? navigation = null, SessionGate? gate = null)
     {
         Orm = orm;
         Model = model;
@@ -86,7 +80,6 @@ sealed partial class QueryEngine
         _grouping = grouping;
         _navigation = navigation ?? [];
         _gate = gate;
-        Schemas = schemas;
         _tables = [.. model.Tables.Select(t => t.Table.Name)];
         _cluster = DataSourceRouting.ClusterOf(model.Root.Table);
     }
@@ -105,11 +98,11 @@ sealed partial class QueryEngine
     /// 守卫探到它就拒，不给"点了名却不生效"的暗门。</summary>
     internal IReadOnlyList<Type>? IgnoredFilters => _ignoredFilters;
 
-    public QueryEngine Derive(QueryModel next) => new(Orm, next, _tracker, _ignoredFilters, _grouping, _navigation, _gate, Schemas);
+    public QueryEngine Derive(QueryModel next) => new(Orm, next, _tracker, _ignoredFilters, _grouping, _navigation, _gate);
 
     /// <summary>分组那一步专用：模型与形状同时换。不写成 Derive(next) with grouping——
     /// 形状在引擎上而不在模型上，派生一次只会把刚立起来的分组丢掉。</summary>
-    QueryEngine Derive(QueryModel next, GroupingShape grouping) => new(Orm, next, _tracker, _ignoredFilters, grouping, _navigation, _gate, Schemas);
+    QueryEngine Derive(QueryModel next, GroupingShape grouping) => new(Orm, next, _tracker, _ignoredFilters, grouping, _navigation, _gate);
 
     /// <summary>这一颗 lambda 的翻译现场：一份只读的已联清单 + 从进来的表位数往后长的位置。
     /// QueryModel 是不可变的，所以补出来的联表只能欠着，由算子决定它落进哪一份新模型——
@@ -121,13 +114,9 @@ sealed partial class QueryEngine
             ? null
             : new NavigationJoinScout(_navigation, model.Tables.Count, TableRefs, model);
 
-    /// <summary>造表位的委托：没覆写时用组装根那只按实例缓存过的；有覆写时每引擎现包一颗
-    /// （覆写链是少数派，那颗缓存税由用得上的人付）。</summary>
-    internal Func<Type, int, TableRef> TableRefs => Schemas is null
-        ? Orm.TableRefFactory
-        : _contextTableRefs ??= (clrType, index) => Orm.NewTableRef(clrType, index, Schemas);
-
-    Func<Type, int, TableRef>? _contextTableRefs;
+    /// <summary>造表位的委托：组装根那一只，按实例缓存。会话级覆写那一形随 G2 退场一起删了，
+    /// 所以这里没有"每引擎现包一颗"那条分岔了。</summary>
+    internal Func<Type, int, TableRef> TableRefs => Orm.TableRefFactory;
 
 
     /// <summary>把这一颗 lambda 欠下的自动联表落地，并把它记进链级那份清单。
@@ -135,7 +124,7 @@ sealed partial class QueryEngine
     /// 根本没进 FROM，发出去的句子引用一张不存在的表。没有欠账时走 Derive，一条数组拷贝都不付。</summary>
     QueryEngine Advanced(NavigationJoinScout? scout, QueryModel model, GroupingShape? grouping = null)
         => scout is { HasPending: true }
-            ? new(Orm, scout.Flush(model), _tracker, _ignoredFilters, grouping ?? _grouping, [.. _navigation, .. scout.Pending], _gate, Schemas)
+            ? new(Orm, scout.Flush(model), _tracker, _ignoredFilters, grouping ?? _grouping, [.. _navigation, .. scout.Pending], _gate)
             : grouping is { } shape ? Derive(model, shape) : Derive(model);
 
     // ── 算子 ──────────────────────────────────────────────────────────
@@ -281,10 +270,10 @@ sealed partial class QueryEngine
     /// 所以走 Scope.ForGrouping；其余一律按位置绑表。scout 是这一颗 lambda 的翻译现场（自动联表的欠账）：
     /// 绑作用域这一步自己一个都不补，它只是把"欠着了往哪儿记"递进去——补与落地分在两层，是因为落点只有算子知道。</summary>
     Scope CreateScope(QueryModel model, LambdaExpression lambda, NavigationJoinScout? scout = null)
-        => Scope.Create(model, lambda, scout, Schemas, TableRefs);
+        => Scope.Create(model, lambda, scout);
 
     Scope CreateGroupingScope(QueryModel model, LambdaExpression lambda, GroupingShape grouping, NavigationJoinScout? scout = null)
-        => Scope.ForGrouping(model, lambda, grouping, scout, Schemas, TableRefs);
+        => Scope.ForGrouping(model, lambda, grouping, scout);
 
     Scope Binding(LambdaExpression lambda, NavigationJoinScout? scout)
         => _grouping is { } grouping
@@ -393,7 +382,7 @@ sealed partial class QueryEngine
 
     /// <summary>AsNoTracking() 的落点：模型一个字都不改，只把手里那份会话松开。
     /// 所以它产出的是「同一条查询的无跟踪视图」而不是「另一条查询」。</summary>
-    public QueryEngine NoTracking() => new(Orm, Model, tracker: null, _ignoredFilters, _grouping, _navigation, _gate, Schemas);
+    public QueryEngine NoTracking() => new(Orm, Model, tracker: null, _ignoredFilters, _grouping, _navigation, _gate);
 
     /// <summary>「这一条链上没有任何全局过滤器」那一句的落点：递进来的清单里只有 object 一颗，
     /// 于是对每条注册都判真。先问 mandatory 再置位：那条约束要的是"关掉不可忽略的过滤器"这句话当场响，
@@ -411,7 +400,7 @@ sealed partial class QueryEngine
         Orm.Filters.AssertIgnorable(Model.Tables, ignored);
         Orm.Filters.AssertIgnorableMany(Model.IncludeManys, ignored);
 
-        return new QueryEngine(Orm, Model, _tracker, ignored, _grouping, _navigation, _gate, Schemas);
+        return new QueryEngine(Orm, Model, _tracker, ignored, _grouping, _navigation, _gate);
     }
 
     public QueryEngine Cache(string cacheKey, TimeSpan ttl) => Derive(Model with { CacheKey = cacheKey, CacheTtl = ttl });
@@ -778,7 +767,7 @@ sealed partial class QueryEngine
         Func<ChangeTracker, ITypeTracker> childTrackerFactory
     )
     {
-        var parentContract = (Schemas ?? Orm.Schemas).Contract(parent.ChildType);
+        var parentContract = (Orm.Schemas).Contract(parent.ChildType);
         var node = NewIncludeManyNode<TDetail>(parentContract, ExtractMemberName(navigation.Body), childTrackerFactory);
 
         var roots = new IncludeManyNode[Model.IncludeManys.Count];
@@ -803,7 +792,7 @@ sealed partial class QueryEngine
     internal (QueryEngine Engine, IncludeManyNode Node) ThenInclude(IncludeManyNode parent, LambdaExpression navigation)
     {
         var memberName = ExtractMemberName(navigation.Body);
-        var parentContract = (Schemas ?? Orm.Schemas).Contract(parent.ChildType);
+        var parentContract = (Orm.Schemas).Contract(parent.ChildType);
 
         if (parentContract.Collections.Any(c => c.MemberName == memberName))
             throw new QuickSqlException(
@@ -846,7 +835,7 @@ sealed partial class QueryEngine
     /// 替换落在副本上（与 ThenIncludeMany 同一纪律）：就地 Clear/Add 会把先分叉的那一条链的序一起改掉。</summary>
     public (QueryEngine Engine, IncludeManyNode Node) OrderByMany(IncludeManyNode node, LambdaExpression key, bool descending)
     {
-        var contract = (Schemas ?? Orm.Schemas).Contract(node.ChildType);
+        var contract = (Orm.Schemas).Contract(node.ChildType);
         var column = Column(contract, ManyOrderMember(key));
         var ordering = new IncludeManyOrdering(column, descending);
 
@@ -924,7 +913,7 @@ sealed partial class QueryEngine
                 $"{childType.Name}，而这一句给的泛型参数是 {typeof(TDetail).Name}。集合导航的元素型就是子实体，" +
                 "两处写成不同的型是调用方的错 —— 那一档的跟踪档会按泛型参数建，与缝上去的实例不是同一型。");
 
-        var childContract = (Schemas ?? Orm.Schemas).Contract(childType);
+        var childContract = (Orm.Schemas).Contract(childType);
         var fkColumns = DiscoverFkColumns(parentContract, childContract, memberName);
 
         return new IncludeManyNode
@@ -1089,10 +1078,10 @@ sealed partial class QueryEngine
             Orm.Filters.AssertIgnorable(Model.Tables, ignored);
             Orm.Filters.AssertIgnorableMany(Model.IncludeManys, ignored);
 
-            return Orm.Filters.Apply(Model, ignored, Schemas);
+            return Orm.Filters.Apply(Model, ignored);
         }
 
-        return Orm.Filters.Apply(Model, schemas: Schemas);
+        return Orm.Filters.Apply(Model);
     }
 
     IEnumerable<OrderExpression> PrimaryKeyOrdering(QueryModel model)
@@ -1280,7 +1269,7 @@ sealed partial class QueryEngine
         var callerKey = model.CacheKey is { Length: > 0 } ? model.CacheKey : null;
         var cacheable = _tracker is null && callerKey is not null && Orm.Aop.Cache is not null;
         var loadingFilters = cacheable && (model.Includes.Count > 0 || model.IncludeManys.Count > 0)
-            ? new LoadingFilters(Orm, _ignoredFilters, Schemas)
+            ? new LoadingFilters(Orm, _ignoredFilters)
             : null;
         var cacheKey = cacheable && callerKey is not null ? CacheKey<TResult>(model, sql, loadingFilters, callerKey) : null;
 
@@ -1354,7 +1343,7 @@ sealed partial class QueryEngine
         if (children.Count == 0)
             return;
 
-        var childContract = (Schemas ?? Orm.Schemas).Contract(node.ChildType);
+        var childContract = (Orm.Schemas).Contract(node.ChildType);
 
         // 旁边那一档：这一批子实体各自手里的引用导航。父端就是刚缝出来的这一批，所以直接把拆分加载器递过去。
         if (node.References.Count > 0)
@@ -1370,11 +1359,11 @@ sealed partial class QueryEngine
         List<object> parents, EntityContract parentContract,
         IncludeManyNode node, LoadingFilters? loadingFilters, CancellationToken ct)
     {
-        var childContract = (Schemas ?? Orm.Schemas).Contract(node.ChildType);
-        var childRead = (Schemas ?? Orm.Schemas).ReadDelegate(node.ChildType);
+        var childContract = (Orm.Schemas).Contract(node.ChildType);
+        var childRead = (Orm.Schemas).ReadDelegate(node.ChildType);
         var parentKeys = parentContract.PrimaryKey;
 
-        var parentKeyReads = ColumnReaders.For(Schemas ?? Orm.Schemas, parentContract, parentKeys);
+        var parentKeyReads = ColumnReaders.For(Orm.Schemas, parentContract, parentKeys);
         var parentKeyValues = new List<object>(parents.Count);
         var parentMap = new Dictionary<object, List<object>>(parents.Count,
             parentKeys.Length == 1 ? EqualityComparer<object>.Default : StructuralComparer.Instance);
@@ -1413,9 +1402,9 @@ sealed partial class QueryEngine
             parentKeyValues, fkColumns, childTable, childContract,
             Materializer.EntityRows<object>(childRead, childContract),
             ordering, Tag("include-many"), ct,
-            loadingFilters?.PredicateFor(node.ChildType) ?? Orm.Filters.PredicateFor(childTable, _ignoredFilters, Schemas)).ConfigureAwait(false);
+            loadingFilters?.PredicateFor(node.ChildType) ?? Orm.Filters.PredicateFor(childTable, _ignoredFilters)).ConfigureAwait(false);
 
-        var childKeyReads = ColumnReaders.ForColumns(Schemas ?? Orm.Schemas, childContract, node.ChildFkColumnNames);
+        var childKeyReads = ColumnReaders.ForColumns(Orm.Schemas, childContract, node.ChildFkColumnNames);
         var nav = MemberAccessors.BindCollection(
             parentContract, node.NavigationMemberName, node.ChildType,
             $"实体 {parentContract.ClrType.Name} 上没有名为 {node.NavigationMemberName} 的集合导航属性，无法挂上 IncludeMany 加载的子实体。");
@@ -1491,17 +1480,17 @@ sealed partial class QueryEngine
         foreach (var node in includes)
         {
             var childContract = node.TargetTable.Contract!;
-            var childRead = (Schemas ?? Orm.Schemas).ReadDelegate(childContract.ClrType);
+            var childRead = (Orm.Schemas).ReadDelegate(childContract.ClrType);
             var childPkColumns = childContract.PrimaryKey;
 
             // 缝回父实体：G1 关系带生成器写好的 NavigationWriter（直接强转赋值），
-            // G2/不可写导航退回 MemberAccessors 的启动期编译委托——与 DbSet.Load 同一处理。
+            // 不可写导航退回 MemberAccessors 的启动期编译委托——与 DbSet.Load 同一处理。
             var setNavigation = node.Relationship.NavigationWriter ?? MemberAccessors.Setter(
                 parentContract.ClrType, node.NavigationMemberName,
                 $"实体 {parentContract.ClrType.Name} 上没有名为 {node.NavigationMemberName} 的引用导航属性，无法挂上拆分 Include 加载的实体。",
                 $"实体 {parentContract.ClrType.Name}.{node.NavigationMemberName} 没有公共写口：Include 要求导航属性可写。");
 
-            var parentFkReads = ColumnReaders.ForColumns(Schemas ?? Orm.Schemas, parentContract, node.Relationship.ColumnNames);
+            var parentFkReads = ColumnReaders.ForColumns(Orm.Schemas, parentContract, node.Relationship.ColumnNames);
             var compositeFk = node.Relationship.ColumnNames.Count > 1;
 
             var fkValues = new HashSet<object>(
@@ -1531,7 +1520,7 @@ sealed partial class QueryEngine
                 [.. fkValues], childPkColumns, childTable, childContract,
                 Materializer.EntityRows<object>(childRead, childContract),
                 [], Tag("split-include"), ct,
-                loadingFilters?.PredicateFor(childContract.ClrType) ?? Orm.Filters.PredicateFor(childTable, _ignoredFilters, Schemas)).ConfigureAwait(false);
+                loadingFilters?.PredicateFor(childContract.ClrType) ?? Orm.Filters.PredicateFor(childTable, _ignoredFilters)).ConfigureAwait(false);
 
             // 先登记再缝：TrackAll 就地写回"会话里的那一只"，于是导航上挂的、往下递归加载的都是那一只。
             // 这一档配的是子端主键对父端外键，登记恒安全；IncludeMany 那一档配的是外键——会话里改过外键
@@ -1539,7 +1528,7 @@ sealed partial class QueryEngine
             if (_tracker is not null)
                 _tracker.TrackAll(children, childContract.ClrType);
 
-            var childPkReads = ColumnReaders.For(Schemas ?? Orm.Schemas, childContract, childPkColumns);
+            var childPkReads = ColumnReaders.For(Orm.Schemas, childContract, childPkColumns);
 
             foreach (var child in children)
             {
@@ -2112,14 +2101,14 @@ sealed partial class QueryEngine
     [RequiresDynamicCode("DTO 装配用 MakeGenericMethod 与表达式树编译；实体/标量分支不产生动态代码。")]
     Func<DbDataReader, TResult> Reader<TResult>(QueryModel model)
         => model.Includes.Count > 0 && model.Plan is EntityProjection && !model.SplitQuery
-            ? Materializer.CreateWithIncludes<TResult>(model, Schemas ?? Orm.Schemas)
-            : Materializer.Create<TResult>(model, Schemas ?? Orm.Schemas);
+            ? Materializer.CreateWithIncludes<TResult>(model, Orm.Schemas)
+            : Materializer.Create<TResult>(model, Orm.Schemas);
 
     ExecutionTag Tag(string operation) => new(operation, _tables, _cluster, Model.Role);
 
     sealed record LoadingFilter(SqlExpression? Predicate, DialectSql? Sql);
 
-    sealed class LoadingFilters(QuickSqlOrm orm, IReadOnlyList<Type>? ignored, Schema.IEntitySchemaRegistry? schemas)
+    sealed class LoadingFilters(QuickSqlOrm orm, IReadOnlyList<Type>? ignored)
     {
         readonly Dictionary<Type, LoadingFilter> _filters = [];
 
@@ -2129,8 +2118,8 @@ sealed partial class QueryEngine
             if (_filters.TryGetValue(type, out var cached))
                 return cached;
 
-            var table = orm.NewTableRef(type, 0, schemas);
-            var predicate = orm.Filters.PredicateFor(table, ignored, schemas);
+            var table = orm.NewTableRef(type, 0);
+            var predicate = orm.Filters.PredicateFor(table, ignored);
             DialectSql? sql = null;
 
             if (predicate is not null)

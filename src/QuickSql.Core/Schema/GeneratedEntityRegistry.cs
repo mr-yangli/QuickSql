@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+
 namespace QuickSql.Schema;
 
 /// <summary>进程级的生成事实登记表（§12.7 A）。源生成器在每一份产出过实体事实的程序集里附一颗
@@ -17,11 +19,13 @@ public static class GeneratedEntityRegistry
 
     static readonly Lock Gate = new();
 
-    // 读方读 _entries 这一份快照；_types 是它全部条目的并集。换表时先换 types 再换 entries：
-    // 读方看得见新 entries 就一定看得见新 types，反过来则可能枚举到一张还没并进去的清单。
+    // 读方读 _entries 这一份快照；_types 是它全部条目的并集。换表时先换 entries 再换 types：
+    // 唯一的跨字段消费者是「先枚举 Types、再逐型回去取事实」那一路（启动期的结构同步），
+    // 看得见清单里的一颗，就必须看得见它那颗取数口。反过来发布会让那一趟枚举到一张还没登记的型，
+    // 当场撞 NotSupportedException，整次同步被打断。
     static volatile Entry[] _entries = [];
 
-    static volatile Type[] _types = [];
+    static volatile ReadOnlyCollection<Type> _types = Array.Empty<Type>().AsReadOnly();
 
     /// <summary>登记一份取数口与它覆盖的实体清单。模块初始化器一个模块只跑一次；这里再挡一道是因为
     /// 同一颗取数口被手工登记第二遍时清单会跟着长一倍，而清单的消费者（结构同步）按它逐张表动工。</summary>
@@ -42,12 +46,12 @@ public static class GeneratedEntityRegistry
             _entries.CopyTo(entries, 0);
             entries[^1] = new Entry(lookup, types);
 
-            var merged = new Type[_types.Length + types.Length];
+            var merged = new Type[_types.Count + types.Length];
             _types.CopyTo(merged, 0);
-            types.CopyTo(merged, _types.Length);
+            types.CopyTo(merged, _types.Count);
 
-            _types = merged;
             _entries = entries;
+            _types = merged.AsReadOnly();
         }
     }
 
@@ -67,6 +71,7 @@ public static class GeneratedEntityRegistry
         return false;
     }
 
-    /// <summary>已登记的全部实体类型：各程序集内按声明序，程序集之间按登记先后。只读快照。</summary>
+    /// <summary>已登记的全部实体类型：各程序集内按声明序，程序集之间按登记先后。交出去的是只读门面
+    /// 而不是底层那张数组——进程级清单不该让调用方改得动。</summary>
     public static IReadOnlyCollection<Type> Types => _types;
 }

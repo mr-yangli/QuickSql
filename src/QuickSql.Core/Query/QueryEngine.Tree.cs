@@ -226,9 +226,9 @@ sealed partial class QueryEngine
             var model = Effective();
             var contract = model.Tables[((EntityProjection)model.Plan).TableIndex].Contract!;
 
-            // 键与父键的读口按列序取自 schema：G1 那一侧是生成期写死的强转，G2 那一侧是启动期编译好的委托表。
+            // 键与父键的读口按列序取自 schema：生成侧是编译期写死的强转（反射兜底那一档已随它一起删）。
             // 热路径上因此没有"按名字反射读成员"这一步（口径见 IEntitySchemaRegistry.Accessors）。
-            var accessors = (Schemas ?? Orm.Schemas).Accessors(contract.ClrType);
+            var accessors = Orm.Schemas.Accessors(contract.ClrType);
             var keyOrdinal = Array.IndexOf(contract.Columns, contract.PrimaryKey[0]);
             var parentOrdinal = Array.IndexOf(contract.Columns, tree.ParentColumn);
 
@@ -266,7 +266,7 @@ sealed partial class QueryEngine
 
         var table = model.Root;
         var keyColumn = contract.PrimaryKey[0];
-        var read = (Schemas ?? Orm.Schemas).ReadDelegate(contract.ClrType);
+        var read = Orm.Schemas.ReadDelegate(contract.ClrType);
         var rowMap = Materializer.EntityRows<object>(read, contract);
 
         // 过滤器与链上 Where 落到每一句：闭包行与锚点行同一份口径。代价写在册子里——

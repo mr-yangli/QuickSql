@@ -17,7 +17,6 @@ public sealed class QuickSqlOrmBuilder
     internal DbKind Kind { get; set; }
     internal string ConnectionString { get; set; } = "";
     internal Func<IServiceProvider, string>? ConnectionStringFactory { get; set; }
-    internal DbProviderFactory? DriverFactory { get; set; }
 
     /// <summary>缺省集群 main 的从库清单（读写分离那一档），按给出的顺序轮询。空清单 = 这座库不分读写，
     /// 读与写落在 ConnectionString 那一条串上，也就是这一格落地之前的行为。</summary>
@@ -125,7 +124,7 @@ public static class QuickSqlServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(driverFactory);
 
-        var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionString = connectionString, DriverFactory = driverFactory };
+        var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionString = connectionString };
         configure?.Invoke(builder);
 
         return RegisterCommon(services, builder, sp => driverFactory);
@@ -142,7 +141,7 @@ public static class QuickSqlServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(connectionStringFactory);
         ArgumentNullException.ThrowIfNull(driverFactory);
 
-        var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionStringFactory = connectionStringFactory, DriverFactory = driverFactory };
+        var builder = new QuickSqlOrmBuilder { Kind = kind, ConnectionStringFactory = connectionStringFactory };
         configure?.Invoke(builder);
 
         return RegisterCommon(services, builder, sp => driverFactory);

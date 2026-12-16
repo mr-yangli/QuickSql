@@ -141,7 +141,7 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
         }
 
         var targetTable = Engine.TableRefs(targetType, 0);
-        var filter = Engine.Orm.Filters.PredicateFor(targetTable, Engine.IgnoredFilters, SchemasForLoad);
+        var filter = Engine.Orm.Filters.PredicateFor(targetTable, Engine.IgnoredFilters);
 
         // IN 的值按参数预算分块发射（QueryInBatchesAsync）：父端 FK 集超过预算
         //（SQL Server 2100 / Oracle IN 列表 1000）时是多条子 SELECT，不是整条在驱动侧失败。
@@ -205,7 +205,7 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
         }
 
         var childTable = Engine.TableRefs(childType, 0);
-        var filter = Engine.Orm.Filters.PredicateFor(childTable, Engine.IgnoredFilters, SchemasForLoad);
+        var filter = Engine.Orm.Filters.PredicateFor(childTable, Engine.IgnoredFilters);
 
         var fkColumns = new ColumnContract[fkColumnNames.Count];
 
