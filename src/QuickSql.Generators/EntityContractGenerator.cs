@@ -41,21 +41,66 @@ public sealed class EntityContractGenerator : IIncrementalGenerator
         {
             var models = new List<EntityModel>();
 
+            // partial 的两半各挂一颗 [Table] 时，ForAttributeWithMetadataName 会把两部分都交回来：
+            // 同一个符号、两份一模一样的模型。合成一份，否则第二次 AddSource 撞在下面那颗 hintName 上。
+            var collected = new HashSet<string>(StringComparer.Ordinal);
+
             foreach (var outcome in batch)
             {
                 foreach (var diagnostic in outcome.Diagnostics)
                     spc.ReportDiagnostic(diagnostic);
 
-                if (outcome.Model is not { } model)
+                if (outcome.Model is not { } model || !collected.Add(model.Entity))
                     continue;
 
                 models.Add(model);
-                spc.AddSource(model.Name + ".g.cs", EntityFactsWriter.Render(model));
             }
+
+            // hintName 在一个生成器里必须全局唯一，而撞名的代价不是一颗实体没产出——是 Roslyn 当场抛，
+            // 整批作废，本程序集所有实体一起失去元数据（现场只留一条 CS8785）。生成类名靠各自的命名空间
+            // 隔开，hintName 不隔：两个命名空间里的同名 [Table] 实体（合法的 C#）撞在同一颗名字上。
+            // 只在真撞上的时候才挂后缀：没撞的名字与今天逐字相同，钉文件名的那批用例不必跟着改。
+            HashSet<string>? clashing = null;
+            var named = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var model in models)
+                if (!named.Add(model.Name))
+                    (clashing ??= []).Add(model.Name);
+
+            foreach (var model in models)
+                spc.AddSource(HintName(model, clashing) + ".g.cs", EntityFactsWriter.Render(model));
 
             if (models.Count > 0)
                 spc.AddSource("QuickSqlGeneratedMetadata.g.cs", EntityFactsWriter.RenderLookup(models));
         });
+
+        // QuickSql008 走独立管道：那颗判定要看整棵继承树，而 Roslyn 没有公开的"取一颗类型的派生类型"口。
+        // 挂在上面那条路上就得每颗实体各扫一遍类型树（O(实体数 × 类型数)），扫一次是 O(类型数)。
+        // 这条管道按编译整体算，不吃增量缓存——上面那条今天同样不吃（变换交回的是
+        // GeneratorAttributeSyntaxContext），所以它没有引入新的重算面，只有新的遍历面。
+        context.RegisterSourceOutput(
+            context.CompilationProvider.Select(static (compilation, token) => EntityFactsBuilder.DerivedWithoutTable(compilation, token)),
+            static (spc, diagnostics) =>
+            {
+                foreach (var diagnostic in diagnostics)
+                    spc.ReportDiagnostic(diagnostic);
+            });
+    }
+
+    /// <summary>撞名那一档的后缀取实体全名的稳定哈希：它跟着符号走，所以加一颗不相干的实体、
+    /// 换一次编译顺序都不会让已有的名字改名。</summary>
+    static string HintName(EntityModel model, HashSet<string>? clashing)
+        => model.Name + (clashing is null || !clashing.Contains(model.Name) ? "" : "-" + StableHash(model.Entity));
+
+    /// <summary>FNV-1a 64 位。生成器跑在 netstandard2.0 上，不愿为了一颗名字引入密码学依赖。</summary>
+    static string StableHash(string text)
+    {
+        var hash = 14695981039346656037UL;
+
+        foreach (var ch in text)
+            hash = (hash ^ ch) * 1099511628211UL;
+
+        return hash.ToString("x16");
     }
 
     /// <summary>开关读数：只有写着 true 才算开。缺键、空串、写成 1/yes 一律当关——
@@ -98,6 +143,12 @@ static class QuickSqlDiagnostics
     /// 那两句逐字相同（缺表达式、引用了不是列的成员各一句）。</summary>
     public static readonly DiagnosticDescriptor SkipIndexDeclarationInvalid = Define(
         "QuickSql005", "跳过索引声明不完整", DiagnosticSeverity.Error);
+
+    /// <summary>继承了带 [Table] 的基类而自己没有。不是 Error：继承一颗实体而根本不入库的领域子类
+    /// 是合法写法，而 Error 没有消音的余地。QuickSql003 管的是"带了 [Table] 却生成不了"，
+    /// 这一形连触发都碰不到，只能单独点名。</summary>
+    public static readonly DiagnosticDescriptor DerivedWithoutTable = Define(
+        "QuickSql008", "派生实体没有自己的 [Table]", DiagnosticSeverity.Warning);
 
     static DiagnosticDescriptor Define(string id, string title, DiagnosticSeverity severity)
         => new(id, title, "{0}", "QuickSql.Metadata", severity, isEnabledByDefault: true);

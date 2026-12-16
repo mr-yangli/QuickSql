@@ -43,6 +43,7 @@ static class EntityFactsBuilder
     const string DataKey = "System.ComponentModel.DataAnnotations.KeyAttribute";
     const string ScDescription = "System.ComponentModel.DescriptionAttribute";
     const string ScDefaultValue = "System.ComponentModel.DefaultValueAttribute";
+    const string SetsRequiredMembers = "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute";
 
     static readonly SymbolDisplayFormat Qualified = new(
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
@@ -68,6 +69,13 @@ static class EntityFactsBuilder
         if (entity.IsGenericType || entity.IsUnboundGenericType)
             return Blocked(outcome, entity, at, "是泛型实体", "泛型实体的列要等类型实参定了才算得出来；给它一个具体的非泛型实体类型");
 
+        // file 修饰符把类型圈在当前这一个文件里，而生成的读写口住同程序集的另一个文件：产出的源码
+        // 引用不到实体（CS0234）。可见性那一格它过得去（DeclaredAccessibility 是 internal 档），
+        // 所以只能看语法：这个符号在本文件里有 `file` 那一颗修饰符。
+        if (context.TargetNode is TypeDeclarationSyntax { Modifiers: var declarationModifiers }
+            && declarationModifiers.IndexOf(SyntaxKind.FileKeyword) >= 0)
+            return Blocked(outcome, entity, at, "是 file-local 类型", "把实体改成普通的 internal 类；file 只让当前文件看得见它，生成的读写口在另一个文件里");
+
         // 生成的读写口是同程序集里另一处源码对实体成员的直接访问：private/protected 的嵌套类型它看不见，
         // 产出的源码必然编译失败。
         if (!VisibleToGeneratedCode(entity))
@@ -86,8 +94,18 @@ static class EntityFactsBuilder
         }
 
         // 物化器写的是字面的 `new T()`，非公共的无参构造在生成侧编不出来。
-        if (!entity.InstanceConstructors.Any(static c => c.Parameters.IsEmpty && c.DeclaredAccessibility == Accessibility.Public))
+        var parameterless = entity.InstanceConstructors
+            .FirstOrDefault(static c => c.Parameters.IsEmpty && c.DeclaredAccessibility == Accessibility.Public);
+
+        if (parameterless is null)
             return Blocked(outcome, entity, at, "没有公共无参构造器", "给它一个 public 的无参构造器（带参构造与工厂方法可以照留）");
+
+        // required 是"构造时必须赋值"那一格语言约束：生成的那份字面 `new T()` 落在 CS9035，而错位在
+        // .g.cs 里，消费方看不出是自己那颗实体招的。构造器自己挂 [SetsRequiredMembers] 是点名豁免
+        // （作者已经保证这一形给全了），不挡。
+        if (Find(parameterless.GetAttributes(), SetsRequiredMembers) is null && RequiredMembers(entity) is { Count: > 0 } lockedMembers)
+            return Blocked(outcome, entity, at, "带着 required 成员 " + string.Join("、", lockedMembers),
+                "去掉 required、用 [Required] 表达必填（它进校验尺子而不改构造形状），或给那颗公共无参构造器挂 [SetsRequiredMembers]");
 
         // [Table] 只认实体自己挂着的那一颗：生成器就是被它触发的，基类那一颗管不到派生类的表名。
         var dataTable = Find(entity.GetAttributes(), DataSchemaTable);
@@ -157,6 +175,64 @@ static class EntityFactsBuilder
         outcome.Model = model;
 
         return outcome;
+    }
+
+    /// <summary>基类挂了 [Table] 而派生类没挂（2026-12-16，经用户裁决走 Warning 而非 Error）。
+    /// 触发器只认挂在类型自己那一颗的 [Table]，所以那颗派生既不生成、也不属于 QuickSql003 管的形状
+    /// （003 只管"带了 [Table] 却生成不了"），要等到运行期第一次解析才撞注册表那句 NotSupportedException。
+    /// 不报 Error：继承一颗实体而根本不打算入库的领域子类是合法写法，Error 没有消音的余地。
+    /// 射程：扫当前编译单元的类型树，逐颗往上问基类——基类那颗 [Table] 从元数据里也读得出来，
+    /// 所以基类在别的程序集照样点得到名（<c>RushOrder : Order</c> 就是这一形）。</summary>
+    public static ImmutableArray<Diagnostic> DerivedWithoutTable(Compilation compilation, CancellationToken token)
+    {
+        var found = ImmutableArray.CreateBuilder<Diagnostic>();
+
+        Scan(compilation.GlobalNamespace);
+
+        return found.ToImmutable();
+
+        void Scan(INamespaceSymbol ns)
+        {
+            foreach (var type in ns.GetTypeMembers())
+                Walk(type);
+
+            foreach (var child in ns.GetNamespaceMembers())
+                Scan(child);
+        }
+
+        void Walk(INamedTypeSymbol type)
+        {
+            token.ThrowIfCancellationRequested();
+
+            // 只点名"本可以当实体用"的那几形：抽象类与泛型类即使挂了 [Table] 也另有归宿（006 / 003），
+            // 结构体与接口不可能是实体。
+            if (type.TypeKind == TypeKind.Class && !type.IsAbstract && !type.IsGenericType
+                && type.DeclaringSyntaxReferences is { Length: > 0 } syntax
+                && Find(type.GetAttributes(), DataSchemaTable) is null
+                && AnnotatedBase(type) is { } annotated)
+                found.Add(Diagnostic.Create(
+                    QuickSqlDiagnostics.DerivedWithoutTable, syntax[0].GetSyntax().GetLocation(),
+                    $"实体 {type.Name} 继承了带 [Table] 的 {annotated.Name}，而自己没有 [Table]："
+                    + "QuickSql 的元数据只认挂在类型自己那一颗，所以它不会被生成，被当实体用时在运行期第一次解析就被注册表拒绝。"
+                    + "要让它入库就自己挂一颗 [Table]；确定它不是实体，就用 #pragma warning disable QuickSql008 闭掉这一条。"));
+
+            foreach (var nested in type.GetTypeMembers())
+                Walk(nested);
+        }
+    }
+
+    static INamedTypeSymbol? AnnotatedBase(INamedTypeSymbol type)
+    {
+        for (var baseType = type.BaseType; baseType is { SpecialType: not SpecialType.System_Object }; baseType = baseType.BaseType)
+        {
+            // 基类在别的程序集也数得到：[Table] 在元数据里读得出来，而那颗待点名的派生本来就在当前编译单元里，
+            // 扫类型树花的是当前这一棵的钱。真正的盲区只剩"基类在本树、派生在还没编译的下游程序集"，
+            // 那一形由每个下游编译单元各自扫一遍覆盖。
+            if (Find(baseType.GetAttributes(), DataSchemaTable) is not null)
+                return baseType;
+        }
+
+        return null;
     }
 
     /// <summary>列与导航的成员来源：沿基类链收公共实例属性，最基类在前、同一层按声明序——
@@ -234,12 +310,49 @@ static class EntityFactsBuilder
         return true;
     }
 
-    /// <summary>属性注解的生效集合：读声明处。override 那一形最派生的声明自己一个注解都没挂时，
-    /// 沿用被覆写那一层的——基类写了 [Required] 而 override 只改访问器的实体，必填不该在半路丢掉。</summary>
+    /// <summary>属性注解的生效集合：逐颗按注解类型合并，最派生的声明那一份说话。override 上只写了
+    /// [Column] 不许把基类的 [Required]/[Key]/[NotMapped] 整批带走——反射侧读的是 inherit:true
+    /// 的两层合并，源生成侧要给出同一份结论，否则必填尺子在半路静默丢掉。派生一颗注解都没挂时
+    /// 沿用被覆写那一层（基类写了 [Required] 而 override 只改访问器那一形，与合并后的结果相同）。
+    /// [AttributeUsage(Inherited = false)] 的那几颗不从基类带下来，与 <see cref="ClassAttributes"/> 同规。</summary>
     static ImmutableArray<AttributeData> DeclaredAttributes(IPropertySymbol property)
-        => property.GetAttributes() is { Length: > 0 } own ? own
-           : property.OverriddenProperty is { } overridden ? DeclaredAttributes(overridden)
-           : property.GetAttributes();
+    {
+        if (property.OverriddenProperty is not { } overridden)
+            return property.GetAttributes();
+
+        var own = property.GetAttributes();
+        var merged = own.ToList();
+        var spoken = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var attribute in own)
+            if (Name(attribute) is { } ownName)
+                spoken.Add(ownName);
+
+        foreach (var inherited in DeclaredAttributes(overridden))
+            if (Name(inherited) is { } inheritedName && IsInheritable(inherited) && spoken.Add(inheritedName))
+                merged.Add(inherited);
+
+        return [.. merged];
+    }
+
+    /// <summary>构造时非赋不可的成员（C# 的 required）。基类上那几颗同样算：`new T()` 要满足整条链。
+    /// 只报名字，豁免与拒绝都在调用点。</summary>
+    static List<string> RequiredMembers(INamedTypeSymbol entity)
+    {
+        var names = new List<string>();
+
+        for (var type = entity; type is { SpecialType: not SpecialType.System_Object }; type = type.BaseType)
+        {
+            if (type.TypeKind != TypeKind.Class)
+                break;
+
+            foreach (var member in type.GetMembers())
+                if (member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true })
+                    names.Add(member.Name);
+        }
+
+        return names;
+    }
 
     /// <summary>调用点已经判过"显式排除"与"这一格是不是列的形状"，所以这里只做逐层取值。</summary>
     static ColumnModel? ColumnOf(

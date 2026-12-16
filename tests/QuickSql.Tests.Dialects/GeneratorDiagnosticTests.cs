@@ -35,13 +35,17 @@ public sealed class GeneratorDiagnosticTests
     [Fact]
     public void A_conflicting_length_pair_reds_and_emits_no_source()
     {
-        var red = Assert.Single(CompileTimeProbe.Probe(ConflictingLengthsSource).Errors);
+        var run = CompileTimeProbe.Probe(ConflictingLengthsSource);
+        var red = Assert.Single(run.Errors);
 
         Assert.Equal("QuickSql001", red.Id);
         Assert.Equal(DiagnosticSeverity.Error, red.Severity);
 
         // 话术逐字钉住：它点名了两颗注解各自的宽度，"取更严的那条"那种静默收口不许回来。
         Assert.Equal("属性 'Code' 的同一层元数据来源互斥：[StringLength(10)] vs [MaxLength(20)]。QuickSql 不自动取更严的那条。", red.GetMessage());
+
+        // 测试名后半句承诺的那一半：报错时不许留下一份编不过的产出。这条断言从前只在名字里。
+        Assert.Empty(run.AddedSources);
     }
 
     // ---------- QuickSql002 / QuickSql004：成员名换不成列 ----------
@@ -171,6 +175,119 @@ public sealed class GeneratorDiagnosticTests
 
         Assert.Equal("QuickSql003", red.Id);
         Assert.Contains("泛型实体", red.GetMessage(), StringComparison.Ordinal);
+    }
+
+    // ---------- 生成器不能把自己的产出带走 ----------
+
+    /// <summary>hintName 在一个生成器里必须全局唯一，而撞名的代价不是一颗实体没产出：Roslyn 当场抛，
+    /// 整批作废，本程序集所有实体一起失去元数据，现场只留一条 CS8785。两个命名空间里的同名实体是
+    /// 合法的 C#，而反射兜底在的时候它由 G2 接走，看不见这条坑。没撞名的那颗必须逐字保持原文件名。</summary>
+    [Fact]
+    public void Two_entities_with_the_same_name_in_different_namespaces_both_generate()
+    {
+        var run = CompileTimeProbe.Probe(SameNameAcrossNamespacesSource);
+
+        Assert.Empty(run.Diagnostics);
+
+        Assert.DoesNotContain("QuickSqlGeneratedDup.g.cs", run.AddedSources);
+        Assert.Equal(2, run.AddedSources.Count(static name => name.StartsWith("QuickSqlGeneratedDup-", StringComparison.Ordinal)));
+        Assert.Contains("QuickSqlGeneratedBystander.g.cs", run.AddedSources);
+    }
+
+    /// <summary>C# 的 required 是"构造时必须赋值"那一格语言约束，生成的读写口写的却是字面 <c>new T()</c>。
+    /// 从前它落进 .g.cs 变成一条 CS9035——报错位置在生成文件里，消费方看不出是自己那颗实体招的。
+    /// 兜底撤了之后这一形没有下家，所以在编译期点名拒绝，并把两条出路一起说清。</summary>
+    [Fact]
+    public void A_required_member_reds_instead_of_breaking_the_generated_source()
+    {
+        var run = CompileTimeProbe.Probe(RequiredMemberSource);
+
+        var red = Assert.Single(run.Errors);
+
+        Assert.Equal("QuickSql003", red.Id);
+        Assert.Contains("带着 required 成员 Code", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("[Required] 表达必填", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("[SetsRequiredMembers]", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Empty(run.AddedSources);
+    }
+
+    /// <summary>基类上的 required 同样挡：<c>new T()</c> 要满足整条链，不是只满足声明处。
+    /// 那颗基类自己没挂 [Table]，生成器不会单独走它，所以漏了链条就等于漏了形状。</summary>
+    [Fact]
+    public void A_required_member_on_a_base_class_reds_the_entity_too()
+    {
+        var run = CompileTimeProbe.Probe(InheritedRequiredMemberSource);
+
+        var red = Assert.Single(run.Errors);
+
+        Assert.Equal("QuickSql003", red.Id);
+        Assert.Contains("带着 required 成员 Code", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Empty(run.AddedSources);
+    }
+
+    /// <summary>那颗豁免是点名用的：构造器自己声明"这一形给全了"，就不该被上面那道门一起挡下。
+    /// 少了这一颗反证，"required 就拒"读起来像是不认豁免。</summary>
+    [Fact]
+    public void A_parameterless_constructor_marked_sets_required_members_still_generates()
+    {
+        var run = CompileTimeProbe.Probe(SetsRequiredMembersSource);
+
+        Assert.Empty(run.Diagnostics);
+        Assert.Contains("QuickSqlGeneratedWaivedLine.g.cs", run.AddedSources);
+    }
+
+    /// <summary>file 修饰符把类型圈在当前这一个文件里，生成的读写口住在同程序集的另一个文件，
+    /// 引用不到它。符号层的可见性那一道门它过得去（<c>DeclaredAccessibility</c> 是 internal 档），
+    /// 所以从前是安静产出一份编不过的源码、落成一整片 CS0234。</summary>
+    [Fact]
+    public void A_file_local_entity_reds_because_generated_code_cannot_name_it()
+    {
+        var run = CompileTimeProbe.Probe(FileLocalEntitySource);
+
+        var red = Assert.Single(run.Errors);
+
+        Assert.Equal("QuickSql003", red.Id);
+        Assert.Contains("file-local", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Empty(run.AddedSources);
+    }
+
+    /// <summary>override 上只写了一颗 [Column]，不许把基类的 [Required] 整批带走。旧的"全有或全无"读法
+    /// 在这一形上静默丢必填尺子，而反射侧读的是 inherit:true 的两层合并。逐颗按注解类型合并之后：
+    /// 派生说过的听派生，派生没说的听基类。</summary>
+    [Fact]
+    public void An_override_with_its_own_attribute_keeps_the_base_required()
+    {
+        var run = CompileTimeProbe.Probe(OverrideWithOwnAttributeSource);
+
+        Assert.Empty(run.Diagnostics);
+
+        var facts = run.Text("QuickSqlGeneratedRelinedLine.g.cs");
+
+        Assert.Contains("ColumnName = \"renamed_code\",", facts, StringComparison.Ordinal);
+        Assert.Contains("NullableNote = \"[Required]\"", facts, StringComparison.Ordinal);
+    }
+
+    /// <summary>基类挂了 [Table] 而派生没挂：触发器看不见那颗派生，QuickSql003 也管不到它（003 只管
+    /// "带了 [Table] 却生成不了"那一族），于是它既不生成也不报错，要等到运行期第一次解析才撞注册表。
+    /// 走 Warning 而不是 Error：继承一颗实体而根本不打算入库的领域子类是合法写法，Error 没有消音的余地。
+    /// 同一份源里陪跑两颗该静默的形（自己挂了 [Table] 的、抽象的），所以这一颗断言同时是那条边界的正证。</summary>
+    [Fact]
+    public void A_derived_entity_without_its_own_table_attribute_warns()
+    {
+        var run = CompileTimeProbe.Probe(DerivedWithoutTableSource);
+
+        var warn = Assert.Single(run.Diagnostics);
+
+        Assert.Equal("QuickSql008", warn.Id);
+        Assert.Equal(DiagnosticSeverity.Warning, warn.Severity);
+        Assert.Contains("自己没有 [Table]", warn.GetMessage(), StringComparison.Ordinal);
+
+        // 落点在那颗派生自己的声明上，而不是基类：要动的是它，不是基类那颗注解。
+        Assert.Contains("class LooseLine", CompileTimeProbe.TextAt(warn), StringComparison.Ordinal);
+
+        // 三颗实体各得各的产出，008 不牵连生成。
+        Assert.Contains("QuickSqlGeneratedTightLine.g.cs", run.AddedSources);
+        Assert.Contains("QuickSqlGeneratedTaggedLine.g.cs", run.AddedSources);
     }
 
     // ---------- QuickSql007：默认值不在字面量档 ----------
@@ -338,6 +455,13 @@ public sealed class GeneratorDiagnosticTests
     [InlineData(HidingMemberSource)]
     [InlineData(InheritedAttributeSource)]
     [InlineData(OverrideInheritsAttributeSource)]
+    [InlineData(SameNameAcrossNamespacesSource)]
+    [InlineData(RequiredMemberSource)]
+    [InlineData(InheritedRequiredMemberSource)]
+    [InlineData(SetsRequiredMembersSource)]
+    [InlineData(FileLocalEntitySource)]
+    [InlineData(DerivedWithoutTableSource)]
+    [InlineData(OverrideWithOwnAttributeSource)]
     [InlineData(AbstractEntitySource)]
     [InlineData(CleanEntitySource)]
     public void Every_negative_sample_is_valid_c_sharp_before_the_generator_is_queried(string source)
@@ -367,6 +491,40 @@ public sealed class GeneratorDiagnosticTests
         IReadOnlyList<IndexFacts>? indexes = null, IReadOnlyList<RelationshipFacts>? relationships = null)
         => EntityContractFactory.Build(typeof(GeneratorDiagnosticTests), new TableInfo(null, table), columns,
             indexes ?? [], relationships ?? [], Provider.Types);
+
+    /// <summary>索引同名不同形那一格由收尾器拒：<see cref="MetadataConflictException"/> 带着索引名与
+    /// 两条来源。编译期不拦它——同名同形是"两层声明了同一件事"、要留高优先级那条，只有不同形才是错，
+    /// 而那判据在 <c>EntityContractFactory.Add</c>。这一格从前钉在 <c>MetadataEquivalenceTests</c>，
+    /// 对拍册删掉、读数搬进黄金样本时把它落在了船上：产品里仍会抛，测试侧一条引用都没有。</summary>
+    [Fact]
+    public void Two_indexes_sharing_a_name_over_different_members_refuse_at_startup()
+    {
+        var raised = Checks.Raised<MetadataConflictException>(() => Finish("QuickSqlIndexClash",
+            [Column("Id"), Column("Code")],
+            [new IndexFacts("IX_clash", ["Id"], Unique: false), new IndexFacts("IX_clash", ["Code"], Unique: false)]));
+
+        // 消息的主语是索引名而不是属性名：这一形的冲突落在索引上。
+        Assert.Equal("IX_clash", raised.MemberName);
+
+        // 两条来源都要在，且后到的那一条说"被声明为"、先登记的那一条说"又被声明为"——
+        // 只给一句的人分不出是谁改了谁。
+        Assert.Equal(2, raised.Sources.Count);
+        Assert.Contains("(Code)", raised.Sources[0], StringComparison.Ordinal);
+        Assert.Contains("(Id)", raised.Sources[1], StringComparison.Ordinal);
+    }
+
+    /// <summary>同名同形不是冲突：那是注解层与生成层各说了一遍同一件事，留最后那条。
+    /// 少了这颗反证，上面那条拒绝读起来像"索引名重复就抛"。</summary>
+    [Fact]
+    public void Two_indexes_sharing_a_name_over_the_same_members_are_not_a_conflict()
+    {
+        var contract = Finish("QuickSqlIndexTwin",
+            [Column("Id"), Column("Code")],
+            [new IndexFacts("IX_twin", ["Code"], Unique: false), new IndexFacts("IX_twin", ["Code"], Unique: true)]);
+
+        var index = Assert.Single(contract.Indexes, static candidate => candidate.Name == "IX_twin");
+        Assert.Equal(IndexKind.Unique, index.Kind);
+    }
 
     static int Count(string text, string needle)
     {
@@ -556,6 +714,101 @@ public sealed class GeneratorDiagnosticTests
         public class StrictLine : StrictLineBase
         {
             public override string? Code { get; set; } = "";
+        }
+        """;
+
+    const string DerivedWithoutTableSource = CompileTimeProbe.Header + """
+        [Table("QuickSqlTightLine")]
+        public class TightLine
+        {
+            public int Id { get; set; }
+        }
+
+        [Table("QuickSqlTaggedLine")]
+        public class TaggedLine : TightLine
+        {
+            public string? Tag { get; set; }
+        }
+
+        public abstract class DraftLine : TightLine
+        {
+            public string? Draft { get; set; }
+        }
+
+        public class LooseLine : TightLine
+        {
+            public string? Loose { get; set; }
+        }
+        """;
+
+    const string SameNameAcrossNamespacesSource = CompileTimeProbe.Usings + """
+        namespace QuickSql.Samples.First { [Table("QuickSqlDupFirst")] public class Dup { public int Id { get; set; } } }
+
+        namespace QuickSql.Samples.Second { [Table("QuickSqlDupSecond")] public class Dup { public int Id { get; set; } } }
+
+        namespace QuickSql.Samples.Third { [Table("QuickSqlBystander")] public class Bystander { public int Id { get; set; } } }
+        """;
+
+    const string RequiredMemberSource = CompileTimeProbe.Header + """
+        [Table("QuickSqlRequiredLine")]
+        public class RequiredLine
+        {
+            public int Id { get; set; }
+
+            public required string Code { get; set; }
+        }
+        """;
+
+    const string InheritedRequiredMemberSource = CompileTimeProbe.Header + """
+        public class RequiredBase
+        {
+            public int Id { get; set; }
+
+            public required string Code { get; set; } = "";
+        }
+
+        [Table("QuickSqlInheritedRequiredLine")]
+        public class InheritedRequiredLine : RequiredBase
+        {
+            public string? Note { get; set; }
+        }
+        """;
+
+    const string SetsRequiredMembersSource = CompileTimeProbe.Header + """
+        [Table("QuickSqlWaivedLine")]
+        public class WaivedLine
+        {
+            [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
+            public WaivedLine() { }
+
+            public int Id { get; set; }
+
+            public required string Code { get; set; } = "";
+        }
+        """;
+
+    const string FileLocalEntitySource = CompileTimeProbe.Header + """
+        [Table("QuickSqlFileLocalLine")]
+        file class FileLocalLine
+        {
+            public int Id { get; set; }
+        }
+        """;
+
+    const string OverrideWithOwnAttributeSource = CompileTimeProbe.Header + """
+        public abstract class RelinedLineBase
+        {
+            public int Id { get; set; }
+
+            [Da.Required]
+            public abstract string Code { get; set; }
+        }
+
+        [Table("QuickSqlRelinedLine")]
+        public class RelinedLine : RelinedLineBase
+        {
+            [DaSchema.Column("renamed_code")]
+            public override string Code { get; set; } = "";
         }
         """;
 

@@ -28,7 +28,7 @@ static class CompileTimeProbe
 {
     /// <summary>公共的头部：别名与 <c>using</c> 要和真项目一致，否则源文本先因为缺别名而红，
     /// 生成器一条诊断都轮不到出。</summary>
-    public const string Header = """
+    public const string Usings = """
         using QuickSql.Metadata;
         using QuickSql.TestInfra;
         using System.ComponentModel;
@@ -36,9 +36,12 @@ static class CompileTimeProbe
         using Da = System.ComponentModel.DataAnnotations;
         using DaSchema = System.ComponentModel.DataAnnotations.Schema;
 
-        namespace CompileTimeSamples;
-
         """;
+
+    /// <summary>最常用的那一份：上面那批 using 加一颗文件范围命名空间。<b>要写多个 namespace 块的样本
+    /// 用不了它</b>（CS8955：一个源文件不能同时有文件范围与普通命名空间声明），那一类样本自己接
+    /// <see cref="Usings"/>，别抄那份 using 名单。</summary>
+    public const string Header = Usings + "\nnamespace CompileTimeSamples;\n";
 
     /// <summary>一次运行的五样产出：诊断、其中 Error 级的那几条、源文本自己的 CS 错、生成的文件名、
     /// 生成文件的<em>文本</em>（<see cref="Run.Text"/> 按名取）。</summary>

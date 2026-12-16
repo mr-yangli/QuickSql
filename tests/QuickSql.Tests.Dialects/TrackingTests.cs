@@ -549,7 +549,9 @@ public sealed class TrackingTests
 
     /// <summary>派生实例：它<em>不是</em>一张自己的表，所以按基类纳入会话时写出去的就是基类那些列
     /// （派生类型各占一份契约要等继承映射，P2/P3）。</summary>
+#pragma warning disable QuickSql008 // 这一颗就是不给它一张表：008 点的是"想入库却漏挂 [Table]"，本例是有意的那一形
     sealed class RushOrder : Order;
+#pragma warning restore QuickSql008
 
     /// <summary>§8.1 那个派生会话的等价写法：表达式体属性 + <c>orm.CreateDbContext&lt;&gt;()</c> 认的这个构造器形状。</summary>
     public sealed class OrderSession(QuickSqlOrm orm) : DbContext(orm)
