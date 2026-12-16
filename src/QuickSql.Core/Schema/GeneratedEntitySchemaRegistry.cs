@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using QuickSql.Metadata;
 using QuickSql.Providers;
 
@@ -106,11 +107,30 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IGene
         if (GeneratedEntityRegistry.TryGet(clrType, out var registered) && registered is not null)
             return registered;
 
+        // 落空不等于"没有事实"，也可能只是"那座程序集还没被执行到"：[ModuleInitializer] 靠 CLR 的隐式
+        // 触发（首次访问静态字段 / 首次调用方法 / 首次实例化），而 typeof(T) 与把 T 当泛型实参都不在
+        // 那三条里。这颗型已经握在手里，所以这里对它的模块强制跑一次构造器再重试——模块构造器一生
+        // 只跑一次，重试幂等，热路径（上面两级命中）一个字节都不多付。
+        // 跑完仍落空，才是真没有事实，下面那句的成因③随之改口（见该句）。
+        try
+        {
+            RuntimeHelpers.RunModuleConstructor(clrType.Module.ModuleHandle);
+        }
+        catch (MissingFieldException)
+        {
+            // 那座程序集根本没有 [ModuleInitializer]（旧版生成物，或实体所在程序集没挂生成器）：
+            // 这不是自愈的责任，交回下面那句统一口径。
+        }
+
+        if (GeneratedEntityRegistry.TryGet(clrType, out var replayed) && replayed is not null)
+            return replayed;
+
         throw new NotSupportedException(
             $"实体 {clrType.Name} 不在生成事实册里：QuickSql 的元数据只来自源生成器，没有反射兜底。" +
             "三种常见原因：① 它没有标 [Table]（System.ComponentModel.DataAnnotations.Schema.TableAttribute）；" +
             "② 编译它的那个项目没把 QuickSql.Generators 挂作 Analyzer（NuGet 装法即挂进编译；仓库内源码引用要写 OutputItemType=\"Analyzer\"）；" +
-            "③ 它在别的程序集里，而那个程序集还没被执行到——先调一次它的任一成员，或在装配口显式递一份取数口。");
+            "③ 它所在的程序集连模块初始化都没跑过一次——本口已就地补跑一次仍没有事实，那就不是时机问题，" +
+            "按 ① 或 ② 查。");
     }
 
     /// <summary>编译期事实 + provider 那一半 = 最终契约。</summary>

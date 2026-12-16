@@ -3,9 +3,12 @@ using System.Collections.ObjectModel;
 namespace QuickSql.Schema;
 
 /// <summary>进程级的生成事实登记表（§12.7 A）。源生成器在每一份产出过实体事实的程序集里附一颗
-/// [ModuleInitializer]：那个模块被执行到时（口径：调一次它的任一成员；"只 <c>typeof</c> 算不算"这一形
-/// 本仓没有用例钉过，别拿它当保证，见 plan-g2-exit §1.3），把本程序集的
-/// 取数口连同实体清单一并登记到这里。于是默认入口（<c>QuickSqlOrm.Create</c>、<c>AddQuickSqlOrm</c>、
+/// [ModuleInitializer]：那个模块被触达时把本程序集的取数口连同实体清单一并登记到这里。
+/// <b>触达口径已实测（2026-12-16，.NET 11 CoreCLR ∶ 独立小程序集 ∶ 宿主只做 <c>typeof</c> 与把它当泛型实参,
+/// 不调方法、不读静态字段、不实例化）：登记表在那之后即可命中</b>——即 <c>typeof</c> 足以触发模块初始化。
+/// 取不到时 <c>GeneratedEntitySchemaRegistry.Facts</c> 还会就地补跑一次模块构造器再重试（幂等、只在要抛的
+/// 路上跑），所以这条承诺不再单靠运行期语义。
+/// 于是默认入口（<c>QuickSqlOrm.Create</c>、<c>AddQuickSqlOrm</c>、
 /// <c>new QuickSqlOrm(options)</c>）不必再让调用方手递取数口，实体分散在多个程序集时也各自到齐。
 /// 这里只有静态委托与只读快照，没有「按名字找类型」那一步，trim/AOT 安全。
 /// 读路径零锁：登记只发生在模块初始化那一次，读方拿到的是一次易失读下的不可变快照。</summary>
