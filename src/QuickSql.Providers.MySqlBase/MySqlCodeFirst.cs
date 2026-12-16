@@ -92,7 +92,7 @@ public class MySqlCodeFirst(MySqlTypes types) : ICodeFirstDialect
             IndexKind.Unique => "CREATE UNIQUE INDEX ",
 
             // 五家里唯一"升格"的一格：PG 系与 Oracle 血统两族抛，T-SQL 落回普通 CREATE INDEX（看起来建成了）。
-            // 今天没有任何公共入口能造出这颗 Kind（IndexAttribute/FluentIndex 都不带 FullText）。
+            // 今天没有任何公共入口能造出这颗 Kind（[Index] 注解不带 FullText，Fluent 那一层已随反射兜底一起移除）。
             // 全文索引按相关度排序，ASC/DESC 对它无意义，所以不写方向。
             IndexKind.FullText => "CREATE FULLTEXT INDEX ",
             _ => "CREATE INDEX ",

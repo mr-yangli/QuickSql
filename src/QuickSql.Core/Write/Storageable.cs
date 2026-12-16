@@ -17,7 +17,8 @@ namespace QuickSql;
 /// （判据与内核写路径同形，见 StorageResult.ExecuteCommandAsync）。对账的形状要如实说：
 /// 存在性判定按参数预算把键分块，每块发一句 OR 平铺的 SELECT、只投键列（不是 IN——多列键的行值 IN 没有可移植写法）；
 /// 删除桶要读整表才能回答"库里有而清单里没有的是谁"，大表先想清楚再开；清单为空而删除桶开着当场拒。</summary>
-/// <typeparam name="T">实体型。契约解析与键读口带反射税（G2 那一档），标注跟着入口走。</typeparam>
+/// <typeparam name="T">实体型。契约解析与键读口都走生成侧（按列序的 ordinal switch，没有反射兜底）；
+/// 入口上那两行标注跟的是仍然会反射的那几格——谓词翻译的退路与装载通道的解析。</typeparam>
 public interface IStorageable<T> where T : class
 {
     /// <summary>指定对账的键。单颗属性（it => it.Sku）或匿名类型多颗（it => new { it.KeyA, it.KeyB }）。
@@ -437,7 +438,7 @@ internal sealed class StorageableChain<T> : IStorageable<T> where T : class
     }
 
     /// <summary>键读口按列序取（与导航缝合/树形闭包同一颗 <see cref="ColumnReaders"/>）：G1 是生成期写死的
-    /// ordinal switch，G2 是启动期编译好的读委托表，热路径不再按名字反射读成员——取代旧的 MemberAccessors.Getter
+    /// ordinal switch（生成侧写死），热路径不再按名字反射读成员——取代旧的 MemberAccessors.Getter
     /// 按名编译 + 字典缓存。零反射零动态代码，故不带 RUC/RDC（ToStorageAsync 那两颗税留给谓词构建 MatchesAny/KeyProjector，
     /// 它们仍编译表达式树，不在本笔射程内）。</summary>
     ColumnReaders BuildKeyReaders(EntityContract contract, ColumnContract[] columns)

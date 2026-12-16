@@ -2,8 +2,9 @@ using QuickSql.Providers;
 
 namespace QuickSql.Metadata;
 
-/// <summary>解析链在 provider 之前产出的列事实——G1 与 G2 的公共接口。
-/// 反射侧由解析器填，G1 由源生成器把同一形状写成代码；
+/// <summary>解析链在 provider 之前产出的列事实——生成器与手写事实的公共接口。
+/// 源生成器把它写成代码（唯一的生产者）；手工装配契约的宿主按同一形状交进来（`GeneratedEntityMetadata`
+/// 那一颗是公开的，`MemberAccessors` 留了造委托的口）。反射解析器曾是第二个生产者，已随兜底整侧删除。
 /// 之后 EntityContractFactory 只做一次收尾，所以 origin 文本模板、storage defaults
 /// 与"整型主键即自增"约定全仓库只有一份实现。</summary>
 public sealed record ColumnFacts
@@ -28,7 +29,7 @@ public sealed record ColumnFacts
 
     public required string NullableNote { get; init; }
 
-    /// <summary>这一列的"非空"究竟是谁说的。默认 true（Fluent、自研 Column、Required、
+    /// <summary>这一列的"非空"究竟是谁说的。默认 true（自研 Column、Required、
     /// 可空上下文里的 string 都是表过态）。唯一落 false 的是可空上下文之外那一格：
     /// #nullable disable 或没带可空元数据的引用程序集（整份 ABP/DDD 框架代码天天在这一格上），
     /// 那里读出来的是"我没说过"，不是"我说了非空"。
@@ -49,9 +50,10 @@ public sealed record ColumnFacts
 
     public string? Comment { get; init; }
 
-    /// <summary>列默认值（ColumnContract.DefaultValue 的声明侧）。Fluent 的 HasDefaultValue 与
-    /// DataAnnotations 的 DefaultValue 两档，G1 生成期把字面量写成代码、G2 反射读注解——两侧同形，
-    /// 门禁只有收尾那一格（值域、类型相容、与自增/主键的冲突），那里两侧共用一份实现。</summary>
+    /// <summary>列默认值（ColumnContract.DefaultValue 的声明侧）。今天只有一档：DataAnnotations 的
+    /// DefaultValue（Fluent 的 HasDefaultValue 随反射兜底一起移除，而 decimal 不是合法的 attribute 实参，
+    /// 所以"给 decimal 列声明 DDL 默认值"当前没有入口）。生成期把字面量写成代码，
+    /// 门禁只有收尾那一格（值域、类型相容、与自增/主键的冲突），两侧同源一份实现。</summary>
     public object? DefaultValue { get; init; }
 
     /// <summary>并发列标记。缺省 false 而不是 required：这一格没有"没表过态"这一态
@@ -77,7 +79,7 @@ public sealed record ColumnFacts
     /// 因此不吃 orm 的默认长度）；null 是未表态——这一档才吃 <paramref name="defaultStringLength"/>。
     /// 只有字符串列吃默认，且点名了存储型（<see cref="StoreTypeName"/>）的列不吃：那一列的形状
     /// 已经由调用方自己钉死（例如 nvarchar(max)），再塞一个契约宽度只会让写侧长度尺子拒掉列装得下的值。
-    /// 可空那一格与非正数收口都留在这一处，G1/G2 两条路因此拿到同一份结论。</summary>
+    /// 可空那一格与非正数收口都留在这一处，两条来路因此拿到同一份结论。</summary>
     public ColumnContract ToProvisional(TableInfo table, int? defaultStringLength = null)
     {
         var fallback = ClrType == typeof(string) && string.IsNullOrEmpty(StoreTypeName) ? defaultStringLength : null;
@@ -112,7 +114,7 @@ public sealed record ColumnFacts
     }
 }
 
-/// <summary>索引在两侧的声明形状：Index 注解与 Fluent 的 HasIndex 都折成它，
+/// <summary>索引的声明形状：`[Index]` 注解折成它（Fluent 的 HasIndex 已随反射兜底移除），
 /// 于是"同名覆盖、同名不同形抛"这条规则也只有一份。优先级由给出的顺序表达（低在前），
 /// 而不是再加一个用不上的层字段。</summary>
 public sealed record IndexFacts(
@@ -122,7 +124,7 @@ public sealed record IndexFacts(
     bool Clustered = false,
     bool Descending = false);
 
-/// <summary>导航在两侧的声明形状：反射侧由解析器填，G1 由源生成器写成代码。
+/// <summary>导航的声明形状：由源生成器写成代码（反射解析器那一侧已随兜底删除）。
 /// 与 IndexFacts 同一取向——只抄声明，成员名到列名的换算与"外键指向没映射的属性"
 /// 那条拒绝都只有 EntityContractFactory 一份。</summary>
 public sealed record RelationshipFacts
@@ -153,8 +155,8 @@ public sealed record RelationshipFacts
     public bool Cascade { get; init; } = true;
 
     /// <summary>集合导航的读口（父实体到集合位当时的值），只有集合那一档带。
-    /// 级联走这把委托而不是现场反射：G1 由生成器写成 lambda，G2 由反射侧在启动期编译一次
-    /// （加载可以反射，调用不行）。</summary>
+    /// 级联走这把委托而不是现场反射：由生成器写成 lambda（「加载可以反射、调用不行」那条纪律的落点；
+    /// 从前反射兜底那一侧是启动期编译一次，随兜底一起没了）。</summary>
     public Func<object, object?>? NavigationReader { get; init; }
 
     /// <summary>级联的入口那一格，同样只有集合那一档带：它拿会话交出的 ICascadeSink
@@ -163,36 +165,36 @@ public sealed record RelationshipFacts
     public Action<QuickSql.Tracking.ICascadeSink, object>? CascadeEnter { get; init; }
 
     /// <summary>引用导航（to-one）的写口：把子实体缝回父实体的导航属性，只有 to-one 那一档带。
-    /// G1 由生成器写成 lambda（直接强转赋值），G2 不带（null）——消费侧退回 MemberAccessors.Setter
+    /// 生成器写成 lambda（直接强转赋值），不可写形状不带（null）——消费侧退回 MemberAccessors.Setter
     /// 的启动期编译委托。与 NavigationReader 同一颗纪律：加载可以反射，调用不行。</summary>
     public Action<object, object?>? NavigationWriter { get; init; }
 
-    /// <summary>集合导航的整只写回口（把一只新集合写回导航属性），只有集合那一档、且 G1 判定为
-    /// 「公共非 init 写口 + 声明类型可追加（实现 ICollection&lt;TChild&gt;）」时才带。G1 由生成器写成
-    /// lambda（直接强转赋值），G2 与其余形状（protected set / 只读 / 数组 / 裸 IEnumerable）不带（null）——
+    /// <summary>集合导航的整只写回口（把一只新集合写回导航属性），只有集合那一档、且生成器判定为
+    /// 「公共非 init 写口 + 声明类型可追加（实现 ICollection&lt;TChild&gt;）」时才带。生成器写成
+    /// lambda（直接强转赋值），其余形状（protected set / 只读 / 数组 / 裸 IEnumerable）不带（null）——
     /// 消费侧 null 时退回 MemberAccessors.BindCollection 的启动期编译委托。与 NavigationWriter 同一颗纪律。</summary>
     public Action<object, object?>? CollectionSetter { get; init; }
 
     /// <summary>集合导航的追加口（往集合里追加一颗子实体），与 CollectionSetter 同一档带。
-    /// G1 写成 lambda（把集合强转成声明类型再 Add），G2/其余形状 null。IncludeMany 的缝合走就地追加，
+    /// 生成器写成 lambda（把集合强转成声明类型再 Add），其余形状 null。IncludeMany 的缝合走就地追加，
     /// 每行只调这把委托，不再 MakeGeneric/编译表达式树。</summary>
     public Action<object, object>? CollectionAdd { get; init; }
 
     /// <summary>集合导航的造表口（建一只空的 List&lt;TChild&gt;），与 CollectionSetter 同一档带。
-    /// G1 写成 lambda（字面 new List&lt;TChild&gt;()），G2/其余形状 null。这一颗是 AOT 边界的关键：
-    /// 反射侧走 Expression.New(List&lt;T&gt; 无参构造)，全裁剪下那个构造器被裁；生成侧是字面 new，裁剪看得见。</summary>
+    /// 生成器写成 lambda（字面 new List&lt;TChild&gt;()），其余形状 null。这一颗是 AOT 边界的关键：
+    /// 它顶掉的是当年反射侧的 Expression.New(List&lt;T&gt; 无参构造)——全裁剪下那个构造器会被裁；
+    /// 生成侧是字面 new，裁剪看得见。</summary>
     public Func<object>? NewCollection { get; init; }
 }
 
 /// <summary>事实到 EntityContract 的唯一收尾路径。</summary>
 public static class EntityContractFactory
 {
-    /// <summary>把两侧声明收成一份契约。indexes 按优先级从低到高给出（注解在前、Fluent 在后），
-    /// 同名时后者覆盖前者；relationships 的成员名到列名在这里换算、与索引同一个出口，
-    /// 所以"外键指向了一个没映射的属性"在两条路径上是同一句话。
+    /// <summary>把声明收成一份契约。indexes 按优先级从低到高给出（今天只有注解这一条来路——
+    /// Fluent 那一层已随反射兜底移除），同名时后者覆盖前者；relationships 的成员名到列名在这里换算、
+    /// 与索引同一个出口，所以"外键指向了一个没映射的属性"在生成期与收尾是同一句话。
     /// integralPrimaryKeyAutoIncrement 是约定那一档给不给"整型主键即自增"——false 是给
-    /// "主键由客户端生成"那一族库（雪花编号）留的装配声明，它只挪约定，注解与 Fluent
-    /// 表过态的列照旧赢过它。defaultStringLength 是 orm 级的"未声明宽度"兜底（三态规则见
+    /// "主键由客户端生成"那一族库（雪花编号）留的装配声明，它只挪约定，注解表过态的列照旧赢过它。defaultStringLength 是 orm 级的"未声明宽度"兜底（三态规则见
     /// <see cref="ColumnFacts.ToProvisional"/>），显式宽度、显式非正数与点名了存储型的列都不吃它。
     /// skipIndexes 的声明里没有名字的走约定名，换算与撞名判定
     /// 都只有 MapSkipIndexes 一份。stable（TDengine 超级表声明）的成员到列换算与
@@ -217,7 +219,7 @@ public static class EntityContractFactory
             table = table with { Split = CompleteSplit(split, resolved, table, clrType.Name) };
 
         // 集群归属只有名字要判（连接串的事判不到这一层，那是组装根的启动判据），
-        // 而名字判完就得落回 table：两侧（G1 生成的事实、G2 反射读到的注解）从这里同一处收口。
+        // 而名字判完就得落回 table：两条来路（生成器写好的事实、手工装配进来的注解）从这里同一处收口。
         if (table.Source is { } source)
             table = table with { Source = source with { Name = DataSourceRouting.ValidateName(source.Name, clrType.Name) } };
 
@@ -579,7 +581,7 @@ public static class EntityContractFactory
 }
 
 /// <summary>ContractOnly 档的两条尺子。
-/// G1 生成的校验器与 G2 的反射校验器都调这里，所以失败消息的文本也只有一份——
+/// 生成器产出的校验器与手工装配的校验器都调这里，所以失败消息的文本也只有一份——
 /// 否则"同一行数据两条路径报出两句话"这种偏差只能靠人眼发现。</summary>
 public static class ContractRules
 {
@@ -587,7 +589,7 @@ public static class ContractRules
     {
         // "没表过态"不是一句"可以说非空"的许可（尺子量的是声明）：可空上下文之外读回来的
         // 非空形状不挡写入，否则 ABP/DDD 那一族实体的合法 null 会被一次没说过的话拒掉。
-        // 判据只在这一处，G1 生成的校验器与 G2 的反射校验器因此不会各说一句。
+        // 判据只在这一处，两侧校验器因此不会各说一句。
         if (!column.NullabilityDeclared)
             return;
 

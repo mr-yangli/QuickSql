@@ -4,7 +4,7 @@
 
 > **2026-11-09 rowversion 支持移除**：产品与测试一起删掉了 `ConcurrencyMode.RowVersion`、`ColumnContract.StoreFillsValue`、`OUTPUT/RETURNING` 回读并发列那条路，以及 SQL Server 的 rowversion 映射。并发令牌只剩两族：整型 `Version`（ORM 在 `SET` 里 +1）与 `AppSetsValue`（应用给新值）。下面历史条目中涉及 `rowversion` / `StoreFillsValue` / “值归库给”的，一律以本条为准，代码里已不再走那条路。
 
-> **2026-12-13 G2 退场（未发布）**：反射兜底整条线已删除（`EntitySchemaRegistry` / `G1OnlyEntitySchemaRegistry` / `ReflectionEntitySchema` / `ContractResolver` / `ModelConfiguration`）。下面所有指向这些已删文件的「出处账」只记历史来路，不再描述当前行为；相关行为改由源生成器与 `GeneratedEntitySchemaRegistry` 承担（进程级 `GeneratedEntityRegistry` 由模块初始化器自登记，未命中抛 `NotSupportedException`，无反射兜底）。其中 `DbContext.OnModelCreating` 那条所记的 API **已移除**（连同 Fluent 配置 API、`QuickSqlOrmOptions.Model`、`AddQuickSqlOrmAotSafe`）；`QuickSql003` 已由 Info 升为 Error；校验只剩 `ContractOnly`/`Off`；有基类实体已支持。
+> **2026-12-13 G2 退场（未发布）**：反射兜底整条线已删除（`EntitySchemaRegistry` / `G1OnlyEntitySchemaRegistry` / `ReflectionEntitySchema` / `ContractResolver` / `ModelConfiguration`）。下面所有指向这些已删文件的「出处账」只记历史来路，不再描述当前行为；相关行为改由源生成器与 `GeneratedEntitySchemaRegistry` 承担（进程级 `GeneratedEntityRegistry` 由模块初始化器自登记，未命中抛 `NotSupportedException`，无反射兜底）。其中 `DbContext.OnModelCreating` 那条所记的 API **已移除**（连同 Fluent 配置 API、`QuickSqlOrmOptions.Model`、`AddQuickSqlOrmAotSafe`）；`QuickSql003` 已由 Info 升为 Error；校验只剩 `ContractOnly`/`Off`；有基类实体已支持。**射程也覆盖指向仍在树上的文件那批**：凡句中出现"反射侧 / G2 / Fluent 层 / 会话模型 / `_g1Types`"的，一律按本段读成历史来路——那些路径与层已不存在，"两侧逐字对齐"今天的两端是**生成器**与**运行期收尾**（`EntityContractFactory`），而不是生成器与反射解析器。
 
 ## Metadata／ColumnContract（src/QuickSql.Abstractions/Metadata/ColumnContract.cs）
 
@@ -317,7 +317,7 @@
 
 - `EntityContractGenerator.cs · XmlDocCommentsOption`：开这一档必须另写 `<CompilerVisibleProperty Include="QuickSqlXmlDocComments" />`——SDK 只把 `@(CompilerVisibleProperty)` 里点名的属性折进 `build_property.` 那份编辑器配置，光设属性生成器读不到（编译器的口径，不是生成器的兜底）；键名被测试抄成字符串后改这一处即静默假绿。
 - `EntityContractGenerator.cs · Read`：开关只有字面 `true` 算开，缺键/空串/`1`/`yes` 一律当关——这一档会把源码开发期注释搬进库备注，误开代价比误关大。
-- `EntityContractGenerator.cs · QuickSqlDiagnostics`：诊断 `messageFormat` 恒为 `{0}`、话术由 EntityFactsBuilder 现拼，与反射侧 `MetadataConflictException` / `EntityContractFactory`（MapToColumns、MapSkipIndexes、默认值值域表）对应句逐字对齐——两处各写一份模板就谈不上一致；QuickSql003（NotGenerated）不是错，G2 接得住、只是没有"编译期零反射"待遇。
+- `EntityContractGenerator.cs · QuickSqlDiagnostics`：诊断 `messageFormat` 恒为 `{0}`、话术由 EntityFactsBuilder 现拼，与运行期收尾的 `MetadataConflictException` / `EntityContractFactory`（MapToColumns、MapSkipIndexes、默认值值域表）对应句逐字对齐——两处各写一份模板就谈不上一致；QuickSql003（NotGenerated）今天就是 Error（见本节开头那句改判）：反射侧接得住的那些年份已经过去，带 [Table] 而不满足生成条件必须编译期说。
 - `EntityFactsBuilder.cs · Build`：G1 的公共无参构造门槛——非公共无参构造在生成侧编不出字面 `new T()`（G2 反射侧认非公共，见 MemberAccessors.ParameterlessConstructor），挡的是"少一份编译期事实册"不是"实体不能物化"。
 - `EntityFactsBuilder.cs · Build`：`xmlDocComments` 是整条链唯一 G1 独有来源，开着它同一张表在两条启动路径上给出两个备注（对拍 `comment=` 格会红）——默认关是为了让"开它"是一次签字。
 - `EntityFactsBuilder.cs · ColumnOf`：StringLength 与 MaxLength 同层互斥，取严格者会藏"建表按 20、校验按 50"数月的 bug，G1 侧在编译期同样拒绝。

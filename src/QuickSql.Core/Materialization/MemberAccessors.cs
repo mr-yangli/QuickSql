@@ -124,7 +124,7 @@ public static class MemberAccessors
     /// <summary>契约感知的集合绑定：G1 在集合边上带了生成的四把委托（读口 <c>NavigationReader</c> +
     /// 写口 <c>CollectionSetter</c> + 追加 <c>CollectionAdd</c> + 造表 <c>NewCollection</c>）时直接喂零反射构造器，
     /// IncludeMany/补载每行只调生成 lambda，不再 MakeGeneric/编译表达式树/Expression.New(List&lt;T&gt; ctor)——
-    /// AOT 全裁剪下 List&lt;T&gt; 无参构造被裁的那条边界由此消失。边上没带（G2，或 G1 判为不可写/非追加形状）时
+    /// AOT 全裁剪下 List&lt;T&gt; 无参构造被裁的那条边界由此消失。边上没带（生成器判为不可写 / 非追加形状）时
     /// 退回按名反射的 <see cref="BindCollection(Type,string,Type,string)"/>，行为与迁移前逐字一致。
     /// 标注跟着退路走（与 NavigationWriter 消费侧同一手法）：生成委托那条路运行期不碰反射。</summary>
     [RequiresUnreferencedCode("退路按运行期类型与成员名定位集合属性。")]
@@ -313,7 +313,7 @@ public static class MemberAccessors
             NewCollection = newCollection;
         }
 
-        /// <summary>反射构造：造表口由 listType 的无参构造编译而来（Expression.New）。G2 与 G1 未生成的形状走这一条。</summary>
+        /// <summary>反射构造：造表口由 listType 的无参构造编译而来（Expression.New）。生成器未生成的形状走这一条。</summary>
         [RequiresUnreferencedCode("按运行期类型定位集合的无参构造。")]
         [RequiresDynamicCode("造表口是编译出来的表达式树。")]
         public CollectionBindings(Func<object, object> getter, Action<object, object?> setter, Action<object, object> add, Type listType)

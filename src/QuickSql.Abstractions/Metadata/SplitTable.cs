@@ -22,7 +22,7 @@ public enum SplitKind
 /// MemberName 是分片键的属性名，与列契约的 MemberName 同一口径；Buckets 仅 Hash 档有意义，其余档为 0。</summary>
 public sealed record SplitFacts(SplitKind Kind, string MemberName, int Buckets)
 {
-    /// <summary>成员名换算出来的列名。声明侧（G1 生成的事实、G2 反射读到的注解）留 null，
+    /// <summary>成员名换算出来的列名。声明侧（生成器写好的事实、手工装配进来的注解）留 null，
     /// 由 EntityContractFactory 一处填上——与索引、引用导航同一分工，所以
     /// "分片键指向了一颗没映射的属性"在两条路径上是同一句话，而填好之后它才随契约冻结不可变。</summary>
     public string? ColumnName { get; init; }

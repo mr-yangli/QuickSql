@@ -11,7 +11,7 @@
 | 篇 | 内容 |
 | --- | --- |
 | [01 安装与连接](01-installation-and-connection.md) | NuGet 装包、三种装配形态（一行注册 / 手写注册 / DI）、驱动解析、换数据库 |
-| [02 实体定义](02-entity-mapping.md) | 特性标注、约定、Fluent API、主键与自增、并发令牌、导航与外键、契约读取 |
+| [02 实体定义](02-entity-mapping.md) | 特性标注、约定、主键与自增、并发令牌、导航与外键、契约读取（Fluent API 已随反射兜底移除，映射只走注解） |
 | [03 插入数据](03-insert.md) | 单行/批量插入、自增键回填、批量高速层（装载通道）、分块、InsertOrUpdate（upsert） |
 | [04 更新数据](04-update.md) | 按条件更新、按实体稀疏更新、按实体整行批量更新、upsert 档 |
 | [05 删除与软删除](05-delete-and-soft-delete.md) | 按条件/按实体/批量删除、软删除注册与「谁删的」扩展 |

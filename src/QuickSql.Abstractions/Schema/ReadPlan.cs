@@ -13,7 +13,7 @@ public readonly struct ReadPlan(int offset, byte[] ops)
     public int Offset { get; } = offset;
 
     /// <summary>每列的直读档，取值是 ReadOps 那批常量；0（ReadOps.Boxed）= 这一列走装箱口。
-    /// 数字由运行期的 ReadOps.Probe 落，读它的是生成器模板与 G2 的表达式树，
+    /// 数字由运行期的 ReadOps.Probe 落，读它的是生成器模板与表达式树装配那一路（DTO 与原生 SQL 的行出口），
     /// 两边都只经 DirectRead 的臂去解释，所以编号只有一处定义。</summary>
     public byte[] Ops { get; } = ops;
 }

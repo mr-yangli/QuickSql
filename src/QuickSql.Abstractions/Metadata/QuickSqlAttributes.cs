@@ -52,7 +52,7 @@ public sealed class IndexAttribute(params string[] memberNames) : Attribute
 
 /// <summary>把这一张逻辑表声明成分表：系统的 Table(Name)（或类型名）此时给的是带占位符的模板，
 /// 真正的表名按 kind 从 field 那一列的值算出来（占位符清单与各自的适用档在 SplitRouting）。
-/// 这一格不落 Fluent 等价写法：分表最不能有的是"两条路径算出两种表名"；要按运行期上下文改表名
+/// 这一格只有一条来路（注解）：Fluent 那一层已随反射兜底一起移除，而分表最不能有的是"两条路径算出两种表名"；要按运行期上下文改表名
 /// （影子表、租户表那一类）走的是 TableRemap 钩子那格。field 必须是一列（被 NotMapped 排除掉就当场抛），
 /// 时间档要日期类型，Hash 档接受整数与字符串。</summary>
 [AttributeUsage(AttributeTargets.Class)]
@@ -69,7 +69,7 @@ public sealed class SplitTableAttribute(SplitKind kind, string field) : Attribut
 /// <summary>把这一张逻辑表声明成"住在某座具名集群里"（读写分离与分库共用这一颗名字）。
 /// 注解里只有集群名、没有连接串：连接串归 QuickSqlOrmOptions 那三颗（ConnectionString 是缺省集群的
 /// 主库、Replicas 是它的从库、Clusters 是其余具名集群），所以这一颗注解可以进版本库而那条串不能。
-/// 不落 Fluent，因为"两条路径算出两种归属"在分库上是把语句发到另一座库里去，比表名算错更贵；
+/// 同样只有一条来路（Fluent 那一层已移除），因为"两条路径算出两种归属"在分库上是把语句发到另一座库里去，比表名算错更贵；
 /// 没写这颗注解的实体全都在 main，而 main 就是那条唯一的连接串。
 /// cluster 空或全空白当场抛（启动期）；显式写 main 与不写这一颗同义，而 Clusters 那一列里不许
 /// 再出现 main——那一座的名字由 ConnectionString 占着。</summary>

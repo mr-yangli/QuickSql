@@ -109,13 +109,12 @@ await orm.SyncStructureAsync();
 ```csharp
 [DefaultValue(7)]
 public int Reserved { get; set; }                  // DataAnnotations：System.ComponentModel 的 [DefaultValue]
-
-fluent.Entity<Order>()
-      .Property(o => o.Level).HasDefaultValue(3);  // Fluent 同一格、座次更高（与备注那条链同把尺）
+                                                   // 这是今天唯一的一档：Fluent 那条来路（fluent.Entity<Order>()
+                                                   // .Property(...).HasDefaultValue(3)）已随反射兜底一起移除。
 ```
 
-- **值域只收常量字面量档**：string ∶ bool ∶ 整型 ∶ 浮点 ∶ decimal。DateTime 会把"首次建表那一刻"冻进 DDL、byte[] 没有字面量形、枚举的字面量形各家不同——声明期（`EntityContractFactory` 收尾，G1 ∶ G2 两侧共用）当场拒。
-- **类型要精确同型**（可空列剥掉 `Nullable` 比对）：宽窄转换不经这一格，`[DefaultValue(0.5)]` 落在 decimal 列上会红——`decimal` 本来也不是合法的特性实参，它只能走 Fluent。
+- **值域只收常量字面量档**：string ∶ bool ∶ 整型 ∶ 浮点 ∶ decimal。DateTime 会把"首次建表那一刻"冻进 DDL、byte[] 没有字面量形、枚举的字面量形各家不同——声明期（`EntityContractFactory` 收尾，与生成器读注解那一格同一处判据）当场拒。
+- **类型要精确同型**（可空列剥掉 `Nullable` 比对）：宽窄转换不经这一格，`[DefaultValue(0.5)]` 落在 decimal 列上会红。**要说白的一句**：`decimal` 本来就不是合法的 attribute 实参，从前它靠 Fluent 那一档写进去，而 Fluent 已随反射侧移除——所以"给 decimal 列声明 DDL 默认值"这一格今天**没有出路**（要它请把列改成整型/浮点，或者在库里手工建 DEFAULT 并把这一列从结构同步的比对里剔掉）。
 - **自增/主键列不收**：库给值的列配默认是自相矛盾的配置。
 - **出现在哪**：建表（`CREATE TABLE … DEFAULT …`）与补列两句。**不参与形状补差比对**（库里读不回默认值），"改默认值"这一趟不发任何语句——要换默认值请手工 `ALTER`。
 - **它救回的那一格**：NOT NULL 新列此前"存量行没有值可填"永远拒；带默认值就发 `ADD COLUMN … DEFAULT … NOT NULL`，库自己把存量行填上（SQLite 的 313 ∶ 2811 旧门禁同笔翻案）。可空列 + DEFAULT 的存量回填各家口径不同（SQL Server 不回填），别拿它当回填工具。

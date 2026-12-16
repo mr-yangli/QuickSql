@@ -1,6 +1,7 @@
 namespace QuickSql;
 
-/// <summary>数据库种类。分派表由 G2 按这个枚举生成，因此成员顺序与名字都是契约。</summary>
+/// <summary>数据库种类。provider 分派表由源生成器按这个枚举在编译期产出（<c>ProviderRegistrationGenerator</c>），
+/// 因此成员顺序与名字都是契约。</summary>
 public enum DbKind
 {
     SqlServer = 0,

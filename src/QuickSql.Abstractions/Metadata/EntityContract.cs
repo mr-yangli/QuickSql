@@ -7,8 +7,8 @@ namespace QuickSql.Metadata;
 /// 发射口按这一格在场与否决定要不要报错，"忘了换算就把模板原样发出去"的事故有结构性兜底。
 /// Source 的 null 说的是"没声明"而不是"没有归属"：没声明即缺省集群，就是 QuickSqlOrmOptions.ConnectionString
 /// 那条串；留着 null 而不是填上 main，为的是让"用户一个字没写"与"用户显式写了 main"在换算前后留得住区别。
-/// Comment 的 null 与空串不是一回事：null = 没有任何一层说过（含 [Description]、Fluent 的 HasComment 与
-/// 源生成器路径上的 /// summary 兜底三处来源），空串 = 说过而说的是"没有备注"；结构同步比的就是这一格，
+/// Comment 的 null 与空串不是一回事：null = 没有任何一层说过（含 [Description] 与
+/// 源生成器路径上的 /// summary 兜底两处来源），空串 = 说过而说的是"没有备注"；结构同步比的就是这一格，
 /// 折成一格会让"清掉备注"与"从来没写过备注"在计划里长同一个样。</summary>
 public sealed record TableInfo(
     string? Schema,
@@ -31,8 +31,8 @@ public sealed record RelationshipContract(
 {
     public required OriginTrace Origin { get; init; }
 
-    /// <summary>导航写口（把子实体缝回父实体这一格）。G1 带生成器写好的 lambda，G2 为 null——
-    /// 消费侧 null 时退回 MemberAccessors.Setter 的编译委托。可选 init 位，外部构造不受影响。</summary>
+    /// <summary>导航写口（把子实体缝回父实体这一格）。生成器写的是编译期 lambda；不可写的形状（只读、
+    /// protected set、init）留 null——消费侧 null 时退回 MemberAccessors.Setter 的编译委托。可选 init 位，外部构造不受影响。</summary>
     public Action<object, object?>? NavigationWriter { get; init; }
 }
 
@@ -57,15 +57,15 @@ public sealed record CollectionEdgeContract(
     /// <summary>级联开关，缺省开；NoCascade 注解折在这一格。</summary>
     public bool Cascade { get; init; } = true;
 
-    /// <summary>集合导航的整只写回口（G1 生成 lambda，G2/不可写形状 null）。与 NavigationReader（读口）
+    /// <summary>集合导航的整只写回口（生成器写 lambda，不可写形状 null）。与 NavigationReader（读口）
     /// 合起来覆盖集合缝合的四把委托里的两把；消费侧 null 时退回 MemberAccessors.BindCollection。
     /// 可选 init 位，外部构造不受影响。生成判据与其余两把见 RelationshipFacts.CollectionSetter。</summary>
     public Action<object, object?>? CollectionSetter { get; init; }
 
-    /// <summary>集合导航的追加口（G1 生成 lambda，G2/其余形状 null）。IncludeMany 就地追加每行只调它。</summary>
+    /// <summary>集合导航的追加口（生成器写 lambda，其余形状 null）。IncludeMany 就地追加每行只调它。</summary>
     public Action<object, object>? CollectionAdd { get; init; }
 
-    /// <summary>集合导航的造表口（G1 字面 new List&lt;TChild&gt;()，G2/其余形状 null）。AOT 下反射侧的
+    /// <summary>集合导航的造表口（生成器写字面 new List&lt;TChild&gt;()，其余形状 null）。AOT 下表达式树侧的
     /// Expression.New(List&lt;T&gt; ctor) 会被裁，生成侧的字面 new 裁剪看得见——这一颗是 IncludeMany 过 AOT 的关键。</summary>
     public Func<object>? NewCollection { get; init; }
 }

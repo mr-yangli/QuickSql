@@ -29,7 +29,7 @@
 | 表达式翻译完备度 | EF Core（v0.5 之前写作"LINQ 完备度"） | ~~`IQueryable` 作为读侧一等公民 + 延迟组合~~ | 不承诺"全量 LINQ"，改为 §5.7 的显式覆盖矩阵；v0.6 起这张矩阵描述的是**链式**的边界，`from … join` 那一维直接不承诺（§16.16）；逃生舱是一等公民 |
 | 批量写入 | SqlSugar `Fastest.BulkCopy` / FreeSql 多值插入 | "库不支持就退回普通操作"这个诉求 | 退回做成 **6 级显式阶梯 + `FallbackPolicy` 三态 + 按参数预算算分块**，且批量与逐条必须语义等价（§12） |
 | AOP 广度 | SqlSugar（`AopEvents` + `IEntityService<T>` + `ITableService<T>` + `DataFilter` + `DiffLog`） | 观察/改写/决策三类各有落点，覆盖面不设上限 | 用**分类学**替代「钩子数量上限」；每个钩子必须写明触发次数、能否改写、异常后果，且可在 `Explain()` 离线重放（§10.1） |
-| 实体注解 | EF Core + FreeSql（`DataAnnotations` 是三家共同的最大公约数） | `[StringLength]/[Required]/[Key]/[Column]/[Table]/[Comment]` **默认可用**，不写 Fluent 也能建库 | 注解不是「读一次就完事」：解析成单一 `ColumnContract`，DDL/绑定/校验三处共用；`StringLength` 的字符/字节歧义在两系库上分开量（§10.3、§10.4） |
+| 实体注解 | EF Core + FreeSql（`DataAnnotations` 是三家共同的最大公约数） | `[StringLength]/[Required]/[Key]/[Column]/[Table]/[Comment]` **默认可用**，只写注解即可建库（Fluent 那一层已随反射兜底移除，注解是唯一来路） | 注解不是「读一次就完事」：解析成单一 `ColumnContract`，DDL/绑定/校验三处共用；`StringLength` 的字符/字节歧义在两系库上分开量（§10.3、§10.4） |
 
 ### 1.2 五条不可妥协的原则
 
@@ -930,7 +930,7 @@ db.Orders.Load(o => o.Items);                                             // 【
 
 #### 落地记录（v0.18：乐观并发这一档上的六处口径）
 
-**"只比较、不书写"是一句要落实在四处代码上的话，不是一条注释。** 打了 `[ConcurrencyToken]`（或 Fluent `.IsConcurrencyToken()`）的那一列：不进 INSERT 的列清单（`InsertEngine.Prepare`，与自增列同一个 `continue`，用例 `A_token_column_stays_out_of_the_insert_column_list`）；不进 UPDATE 的 `SET`（`_writable[ordinal] = !IsPrimary && !IsIdentity && !IsConcurrencyToken`，`EntityTracker.cs:127`）；改它不算脏写而算**拒写**——`DetectChanges` 照样比它（用例名就是那句反话：`A_written_token_column_is_visible_even_though_it_never_enters_SET`），一旦真的变了，`SaveChanges` 在语句上线之前抛 `Unwritable`，而不是静悄悄地把这一列丢掉（`Marking_the_whole_row_dirty_still_skips_the_column_that_only_compares` 钉的是另一头：只标脏别的列时这一列连 `SET` 的边都碰不到）。链式 `Update` 同一条拒（`The_chained_update_refuses_the_column_that_only_compares`）。
+**"只比较、不书写"是一句要落实在四处代码上的话，不是一条注释。** 打了 `[ConcurrencyToken]` 的那一列（从前还有一条 Fluent `.IsConcurrencyToken()` 的来路，已随反射兜底移除）：不进 INSERT 的列清单（`InsertEngine.Prepare`，与自增列同一个 `continue`，用例 `A_token_column_stays_out_of_the_insert_column_list`）；不进 UPDATE 的 `SET`（`_writable[ordinal] = !IsPrimary && !IsIdentity && !IsConcurrencyToken`，`EntityTracker.cs:127`）；改它不算脏写而算**拒写**——`DetectChanges` 照样比它（用例名就是那句反话：`A_written_token_column_is_visible_even_though_it_never_enters_SET`），一旦真的变了，`SaveChanges` 在语句上线之前抛 `Unwritable`，而不是静悄悄地把这一列丢掉（`Marking_the_whole_row_dirty_still_skips_the_column_that_only_compares` 钉的是另一头：只标脏别的列时这一列连 `SET` 的边都碰不到）。链式 `Update` 同一条拒（`The_chained_update_refuses_the_column_that_only_compares`）。
 
 **`WHERE` 里的并发谓词取的是快照，不是实体的当前值。** 这一句回答的是"我读到的那一版还在不在"，拿当前值去比就是拿"我想写成的样子"当"我以为库里的样子"，那样的 `WHERE` 永远命中 0 行、每一次保存都成冲突。可空的并发列在库里那一格是 NULL 时折成 `IS NULL`（`[列] = @p` 在哪家都是 UNKNOWN，于是假冲突）；值怎么比交给 `IDbProvider.Concurrency.BuildPredicate`，因为只有 provider 知道 `rowversion` 该按二进制比还是按字面比（§4 那台形状机器）。`DELETE` 走同一把尺子：`WhereWithTokens(key, node.Snapshot)`，意图是"删掉我读到的那一版"，那一版被人改过就不是这一行了（真库用例 `A_delete_refuses_a_row_that_moved_and_still_takes_the_one_that_did_not`，同批里另一条没动的行照删）。
 
@@ -1410,35 +1410,40 @@ public sealed class QuickSqlAop
 
 ```
 高 ───────────────────────────────────────────────────────────── 低
-1  Fluent 显式    mb.Entity<T>().Property(p => p.No).HasMaxLength(64).IsRequired()
-2  自研强属性     [QuickColumn(Length,Precision,Scale,IsNullable,IsPrimary,IsIdentity)] [Index(memberNames,IsUnique)]
+   （G2 退场改判，2026-12-13：从前第 1 档「Fluent 显式 mb.Entity<T>().Property(...)」整层移除，
+     ModelConfiguration / OnModelCreating / ModelBuilder 都不在了，下面按剩下的四档重新编号。）
+1  自研强属性     [QuickColumn(Length,Precision,Scale,IsNullable,IsPrimary,IsIdentity)] [Index(memberNames,IsUnique)]
                    [SplitTable] [DataSource] [ConcurrencyToken]   ← 只收系统注解表达不了的语义；
                    名字/类型名/排除/主键/必填/长度/备注全部让位给系统注解（v0.39 起，
                    自研的 [Table]/[Column] 已删除，没有 Obsolete 过渡期）
-3  DataAnnotations（默认全生效，无需任何开关）
+2  DataAnnotations（默认全生效，无需任何开关）
      [Key] [Required] [StringLength(max, MinimumLength)] [MaxLength] [MinLength]
      [Column(Order, Name, TypeName)] [NotMapped] [ForeignKey] [InverseProperty]
      （`[ForeignKey]` 自 v0.20 起生效，`[InverseProperty]` 不生效 —— 见本节末"关系只有两个来源"）
      [ConcurrencyCheck] [Timestamp] [Display(Name/Description)] [DisplayName] [Comment]
      （前两颗今天不生效 —— 见本节末尾"并发列只有两个来源"）
      [DataType] [Range] [RegularExpression] [EmailAddress] [PhoneUrl] [CustomValidation]
-     另：备注那一格的接棒者是 **System.ComponentModel** 的 `[Description]`（表级与列级同一颗），
-     它占的正是从前的"自研 Comment"那格座次 —— 排在 Fluent 之后、[Display] 之前。
-4  约定           Id / {Entity}Id → 主键；int/long 主键 → 自增；string → 默认长度；enum → int；
+     （这一族里 `[Range]`/`[RegularExpression]` 一类"运行期才知道值合不合法"的注解只进校验，
+       而校验今天只有 ContractOnly 一档 —— 见 §10.6 那句改判；它们不影响形状。）
+3  约定           Id / {Entity}Id → 主键；int/long 主键 → 自增；string → 默认长度；enum → int；
                   导航属性 → FK（v0.20 落的是引用导航那一半：`<导航名>Id`，且那一格必须是已映射列）；
                   [ThreadStatic]/静态/接口默认属性 → 忽略
-5  provider 兜底   该库无原生对应类型时的映射与默认长度（§9.3）
+4  provider 兜底   该库无原生对应类型时的映射与默认长度（§9.3）
 ```
+
+备注那一格的接棒者是 **System.ComponentModel** 的 `[Description]`（表级与列级同一颗），
+它占的正是从前的"自研 Comment"那格座次 —— 第 1 档之后、`[Display]` 之前；再往后才是
+`/// <summary>` 兜底，且要显式开 `QuickSqlXmlDocComments` 才生效。
 
 冲突处理立场（这条比"支持哪些注解"更重要）：
 
-- **跨层冲突**：取最高优先级，但**来源必须记下来**并可在 `doctor` / `Explain()` 里查（`Length=64 来自 Fluent，覆盖了 [StringLength(50)]`）。静默覆盖是排障黑洞。
+- **跨层冲突**：取最高优先级，但**来源必须记下来**并可在 `doctor` / `Explain()` 里查（`Length=64 来自 [QuickColumn]，覆盖了 [StringLength(50)]`——从前这一格举的是 Fluent 的例子，那一层已移除）。静默覆盖是排障黑洞。
 - **同层冲突**（比如同一属性上 `[StringLength(50)]` 和 `[MaxLength(20)]`）：**启动期直接抛错并列出两个来源**，不自动"取严格者"。因为一旦建表按 20、校验按 50，写进去的数据就会在别处炸，而这种 bug 三个月后才现形。**G1 能看见的那部分冲突在编译期就拒**（`QuickSql001`，消息模板与 G2 的 `MetadataConflictException` 逐字对齐；`QuickSql002` 管的是"索引引用了未映射属性"，不是冲突）。两侧只共用"必须拒"这条规则，不共用抛点，也不假装编译期那道更严 —— 而 **Fluent 与注解谁覆盖谁永远在运行期判**：生成器看不见 `ModelConfiguration`，所以被 Fluent 配置过的实体由 `GeneratedEntitySchemaRegistry.Find` 整只退回 G2（§12.7 落地记录的让路规则第 6 条），不在编译期猜。
 - `[Required]` 与 `[QuickColumn(IsNullable=Yes)]` 这种语义矛盾同样按跨层处理（自研属性赢），但在 `doctor` 里打 WARN —— 大概率是笔误。自 v0.39 起这一格写在新家 `[QuickColumn]` 上（旧 `[Column(IsNullable=true)]` 与它同格同座次，随自研 `[Column]` 一并退场）。
 
 #### 落地记录（v0.18：并发列只有两个来源，而第三个来源是给不出来的）
 
-`[ConcurrencyToken]`（自研强属性，第 2 层）与 Fluent `.IsConcurrencyToken()`（第 1 层）今天都接在 §10.2 这条链上，解析点是 `ContractResolver`：`fluentMember?.IsConcurrencyToken ?? (属性上有没有那颗 ? true : null)`。**这句里的形状值得单说**：Fluent 那一半是 `bool?`，所以 `.IsConcurrencyToken(false)` 能把注解层标上的 token **摘掉**，而不是"没表过态" —— 用例 `Fluent_is_the_higher_layer_and_it_works_in_both_directions` 钉的就是两个方向都走得通（图里那条"高覆盖低"在这一格上不是单向的）。来源照本节那条硬要求记下来了：`ColumnFacts.ConcurrencyNote` 一路带到 `EntityContractFactory` 的出处文本里（`; 并发 ← …`），所以 `Explain()` 与将来的 `doctor` 看得见这一列是谁标的（`The_annotation_marks_the_column_and_says_so_in_the_origin`）。
+**【G2 退场改判（2026-12-13）】下面那句是当时的落地记录：`ContractResolver` 与 Fluent 那一层已随反射兜底整侧删除，解析点只剩生成器读注解那一处（`EntityFactsBuilder.ColumnOf`）与运行期收尾，"第 1 层"也不复存在（§10.2 已按四档重编号）。原文照抄在后，读作历史：** `[ConcurrencyToken]`（自研强属性，第 2 层）与 Fluent `.IsConcurrencyToken()`（第 1 层）今天都接在 §10.2 这条链上，解析点是 `ContractResolver`：`fluentMember?.IsConcurrencyToken ?? (属性上有没有那颗 ? true : null)`。**这句里的形状值得单说**：Fluent 那一半是 `bool?`，所以 `.IsConcurrencyToken(false)` 能把注解层标上的 token **摘掉**，而不是"没表过态" —— 用例 `Fluent_is_the_higher_layer_and_it_works_in_both_directions` 钉的就是两个方向都走得通（图里那条"高覆盖低"在这一格上不是单向的）。来源照本节那条硬要求记下来了：`ColumnFacts.ConcurrencyNote` 一路带到 `EntityContractFactory` 的出处文本里（`; 并发 ← …`），所以 `Explain()` 与将来的 `doctor` 看得见这一列是谁标的（`The_annotation_marks_the_column_and_says_so_in_the_origin`）。
 
 **DataAnnotations 那一层给不出这一格，而理由不是"还没排上"**：带这个语义的两颗注解 —— `TimestampAttribute` 与 `ConcurrencyCheckAttribute` —— 住在 `Microsoft.EntityFrameworkCore` 的程序集里，`System.ComponentModel.DataAnnotations` 本身没有等价物。引它们等于在编译期引 EF Core，而 §1.2 原则 3 与硬约束那条"不引第三方 ORM"正对着它。于是上面那张图里第 3 层那两颗粒子是从原稿抄来的**目标态**，v0.18 起在旁边明写"今天不生效"。同一层里 `[Range]`/`[RegularExpression]`/`[Compare]`/`[CustomValidation]` 四颗的账不记在这里 —— 那四颗是 `ValidationMode.DataAnnotations` 那一档没落地（§10.6、§14 P1 那行末尾），属于"档位没接"，而这两颗属于"类型不能引"，两种缺口的修法完全不同。重开条件：要么等一颗不属于 EF Core 的等价注解出现，要么把这两颗做成自研属性（那是新增公开形状，归你定，不是本版自决）。
 
@@ -1466,7 +1471,7 @@ public sealed record ColumnContract(
     bool          IsNullable, bool IsRequired,
     KeyRole       Key,                    // None | Primary | Alternate | Foreign
     ValueConverter? Converter,
-    string?       Comment,                // [Description]（System.ComponentModel）/Fluent HasComment/[Display] → DDL 注释（国产库注释支持差异大，见 §9）
+    string?       Comment,                // [Description]（System.ComponentModel）/[Display] → DDL 注释（Fluent 的 HasComment 已随反射兜底移除；国产库注释支持差异大，见 §9）
     OriginTrace   Origin);                // 每个字段的来源，doctor 可打印
 ```
 
@@ -1555,9 +1560,14 @@ SQL Server 是这轮加进来才发现的第三种情况，比"字节 vs 字符"
 public enum ValidationMode { Off, ContractOnly, DataAnnotations, Custom }
 ```
 
+> **【G2 退场改判（2026-12-13）】**枚举成员四颗都还在（避免让存量代码因为一个名字编不过），
+> 但 **`DataAnnotations` 与 `Custom` 没有实现**：那两档要读运行期的注解实例（`ValidationAttribute.IsValid`），
+> 而校验器如今只由源生成器产出。开到这两档当场 `NotSupportedException`，可用的只有 `ContractOnly` 与 `Off`。
+> 下面那张表里凡写着 `DataAnnotations` 的默认档，读作「`ContractOnly`」；`Custom` 那一格是**已撤的规划**，不是待办。
+
 | 入口 | 默认 | 理由 |
 |---|---|---|
-| `DbContext.SaveChanges()` / `Set<T>` | `DataAnnotations` | 人机交互写入，`[Range]`/`[RegularExpression]` 该拦就拦 |
+| `DbContext.SaveChanges()` / `Set<T>` | `ContractOnly`（曾拟 `DataAnnotations`，随反射侧移除） | 人机交互写入那一半今天只能由生成好的尺子量：可空、长度、类型、枚举合法性、精度；`[Range]`/`[RegularExpression]` 这一族没有落点，业务规则请放应用层 |
 | `orm.Insert(x)` 显式链 | `ContractOnly` | 链式写常是批量/热路径，不偷偷跑业务校验；违反库契约（可空、长度、类型、枚举合法性、精度）仍然拦 |
 | 批量 / COPY 通道 | `ContractOnly` 且**不可为 `Off`** | 通道不经过参数绑定守卫，所以只能在客户端量一次；否则 §12.4 的等价性前提就破了 |
 
@@ -1829,15 +1839,16 @@ NULL 列要按「全行取列并集」预算（一行 NULL 不代表参数可以
 
 **A. 元数据零反射（Source Generator 是主路径，不是优化项）**
 
-反射只允许出现在「启动期读一次 `PropertyInfo`，产物冻结」。net10 下更进一步 —— `QuickSql.Generators` 给每个实体生成一份 `IEntityTypeSchema<T>` 的 ~~**static abstract** 实现，热路径直接静态分派：无字典查找、无委托间接调用~~ **（v0.10 按 §16.17 预先写死的判据把这句降级为"曾考虑、经门禁数据否决"：门禁实测"取元数据"在热路径上占比 0.01% 量级，进不了 Top-N，所以静态分派买不回任何东西，而它的代价是实体被强制 `partial` + 泛型约束进公开签名。今天 G1 的形状是"生成普通 sealed class + 运行期一次查表"，见下面落地记录。**装箱**这一半与查表无关，它由 §12.7 C 的 `GetFieldValue<T>` 管。），对 trimming / NativeAOT 天然安全。
+反射只允许出现在「启动期读一次 `PropertyInfo`，产物冻结」——**这一句在 G2 退场（2026-12-13）之后对实体元数据已经反号**：那一侧整条删了，元数据零反射从此是静态保证（`GeneratedEntitySchemaRegistry` 命中路径不带 RUC/RDC，未命中当场 `NotSupportedException`）。剩下的反射只在 DTO 与原生 SQL 的表达式树装配（G3）、驱动装载与组装根上。net10 下更进一步 —— `QuickSql.Generators` 给每个实体生成一份 `IEntityTypeSchema<T>` 的 ~~**static abstract** 实现，热路径直接静态分派：无字典查找、无委托间接调用~~ **（v0.10 按 §16.17 预先写死的判据把这句降级为"曾考虑、经门禁数据否决"：门禁实测"取元数据"在热路径上占比 0.01% 量级，进不了 Top-N，所以静态分派买不回任何东西，而它的代价是实体被强制 `partial` + 泛型约束进公开签名。今天 G1 的形状是"生成普通 sealed class + 运行期一次查表"，见下面落地记录。**装箱**这一半与查表无关，它由 §12.7 C 的 `GetFieldValue<T>` 管。），对 trimming / NativeAOT 天然安全。
 
-三级路径必须明写（不要假装反射消失了）：
+三级路径必须明写（不要假装反射消失了）——**这一段在 G2 退场（2026-12-13）之后只剩两级的确**，
+原表照抄在下并就地改判：
 
 | 级 | 来源 | 场景 |
 |---|---|---|
-| G1 | 源生成器产出 `IEntityTypeSchema<T>` | 标注实体的默认路径，AOT 可用 |
-| G2 | 启动期反射构建 + `FrozenDictionary` 冻结 | 未标注的程序集、动态类型、`Ado.Query<T>` 的临时 POCO |
-| G3 | 编译表达式树（无 `Emit`） | 匿名投影类型 |
+| G1 | 源生成器产出 `IEntityTypeSchema<T>` | 实体元数据的**唯一**来源；未命中当场 `NotSupportedException`，不再退回任何解析 |
+| ~~G2~~ | ~~启动期反射构建 + `FrozenDictionary` 冻结~~ | **已整侧删除**（`EntitySchemaRegistry`/`ReflectionEntitySchema`/`ContractResolver` 三颗文件）。"未标注的程序集、动态类型"那一格今天不是兜底而是拒绝；`Ado.Query<T>` 的临时 POCO 不在此列——它走 G3 的表达式树装配，从来不经实体注册表 |
+| G3 | 编译表达式树（无 `Emit`） | 匿名投影类型、DTO 与原生 SQL 的行出口（`Materializer` / `RawRowReader`） |
 
 **落地记录（v0.9，2026-09-21）**。本节上面那句「生成 `static abstract` 实现、热路径直接静态分派」**还不是现状**，而且它现在是一个待你拍板的公开形状决定（§16.17），不是工作量。今日 G1 的真实形状：生成器按实体产出 `QuickSqlGenerated<实体>Schema` / `:Validator` 两个普通 sealed class。分派频次要说准，否则这条会被读成"每行一次反射"：**每查询一次**是 `QuickSqlGeneratedMetadata.TryGet` + `Resolver.Configuration.Find` + `_readers` 的一次探测，拿到的是缓存好的 `Func<DbDataReader,int[],object>`；**每行一次**是那个委托调用，里面没有 `PropertyInfo`、没有表达式树、也没有 G2 那层 `MakeGenericMethod` 反射装箱（生成 schema 额外实现 `IBoxedEntityTypeSchema`，`ReadDelegate` 直接取 `BoxedReader`；`GeneratedEntitySchemaRegistry.cs:71`）。**省掉的是反射，没省掉的是那一次查表与那一次委托间接。**已经落地并且可测的是另一半：**G1 与 G2 的元数据结果逐字段相等**（`MetadataEquivalenceTests`，§13.11，19 条 → v0.18 22 条 → **v0.20 30 条**，全部不连库；多出的 8 条走的是新长出来的那一格——4 条对拍 + 4 条"这条边记在哪一层"的钉，见 §10.2 与 §13.11）。**也别把上面那句读成"每行零装箱"**：每行仍然吃 `reader.GetValue(o)` 那个 `object` —— 这一句在 v0.13 之前读作"§12.7 C 的 `GetFieldValue<T>` 还没做"，v0.14 之后读作"**做过、量完、撤了**"，数字与被撤的论证在本节末段（§12.7 C 第二条），重新成立的条件在 §16.21。
 
@@ -2313,7 +2324,7 @@ PR 附件那一份长这样（`-j short --filter "*"`，1001 行）。**两套�
 
 **【0.39.0-beta.29∶ 上面括号里那句"`Any`/`LongCount` 同样没有离线 SQL 出口"翻了一半**：`Any` 这一支改道存在性探针后，那一句在离线是钉得住的——`tests/QuickSql.Tests.Dialects/AnyProbeTests.cs` 借 `Aop.Executing` 播报位取句（无驱动的桩炸在播报之后），断 `SELECT 1 ` 起句、句内无 `COUNT`。但 gold 基线文件那档没动：探针的钉子是方言册里的断言，不是 `golden/` 下的一份基线，`Explain(聚合形态)` 那格欠账照旧——`LongCount`/Count 的"黄金样本各一份"缺口不变，PG 系/达梦上"先 Count 再取页必炸"仍只有集成层守着。账细记 §5.7 末段末注。】
 10. **分页阶梯**（§5.12）：`CountMethod` 五值 × provider 能力矩阵；`Auto` 每次降级必须给出非空 `Reason`；Q4 的 `HasNext` 判定用 `size+1` 行的边界（正好一页 / 差一行 / 空表）各一条。
-11. **注解解析链**（§10.2）：对同一属性叠加 Fluent + DataAnnotations + 自研属性，断言优先级与 `OriginTrace` 记录；再造**同层冲突**用例（两条互斥注解、两条同层 Fluent 规则），断言**启动期抛异常**而不是"取更严的那条"——这条是防 §10.2 的冲突策略在实现压力下退化成静默规则的护栏。再加一条覆盖测试：同一个实体，一套只写注解（零 Fluent）、一套写了 Fluent，两者解析出的 `ColumnContract` 集合必须逐字段相等（证明"默认可用"不是文档口号）。
+11. **注解解析链**（§10.2）：**（G2 退场改判）** 这一项原来的两半里，"零 Fluent vs 写了 Fluent 两套契约逐字段相等"那条对拍的对手已经不在了（Fluent 层随反射兜底整侧移除），剩下的判据是**生成器产出的事实与运行期收尾必须说同一句话**：同层互斥的两条注解在编译期就拒（`QuickSql001`），索引同名不同形在收尾抛 `MetadataConflictException`（`EntityContractFactory.Add`，两侧共用那一份实现）。仍要造**同层冲突**用例（两条互斥注解），断言**启动期抛异常**而不是"取更严的那条"——这条是防 §10.2 的冲突策略在实现压力下退化成静默规则的护栏。再加一条覆盖测试：同一个实体，一套只写注解（零 Fluent）、一套写了 Fluent，两者解析出的 `ColumnContract` 集合必须逐字段相等（证明"默认可用"不是文档口号）。
 
    **v0.9 覆盖状况**（`MetadataEquivalenceTests`，当时 19 条 → v0.15 20 条 → **v0.16 21 条** → **v0.18 22 条** → **v0.20 30 条**，全部不连库；那一批按类的计数与出处记在本章第 1 项，两处说的是同一批按类运行（v0.16 那一份是 XML，v0.18 起是逐类落盘的 `obj/logs/v18-dialects-classes.txt`，见第 1 项那句"`-list tests` 数不出真数"））：这一条要的四件事里**三件满了** —— ① 逐字段优先级与 `OriginTrace`（`Shape()` 把每个字段连 `origin=` 一起摊平成行，两侧比较；`Contract_carries_the_layer_it_claims` 再钉住"它声称来自哪一层就真的写着哪一层"）；② 同层冲突**在 G2 侧**启动期抛、且消息里列出两个来源（两条：两条互斥 `[Table]`、`[StringLength]` + `[MaxLength]`）；③ 只注解 vs 注解+等价 Fluent 的契约**值全等而 origin 分层**（后者是刻意的不等，断言写死了这个不对称）。**没满的是第四件**：`QuickSql001`/`QuickSql002` 这两个**编译期**负样本没有断言口 —— 断言"某段代码编译不过"要么引 analyzer-testing 基础设施、要么建一只故意编译失败的样本程序集，两者都没做，所以那两个负样本只能待在**不挂生成器**的 `QuickSql.Tests.Dialects`（`QuickSql.Tests.Common` 挂了生成器，放进去会让整个测试项目编译不起来）。这一格已进 §14 未完项表，**别把它读成"编译期那道护栏已经测过"**。**v0.20 起这一格多了第三个住户**：`QuickSql004`（引用导航的外键指向未映射的属性，也就是 §10.2 那句"显式点名而库里没那一列 = 配置错误"在 G1 侧的形状）同样是 Error 级、同样只能待在**不挂生成器**的项目里，于是那颗诊断本身仍然没有断言口。而它是这一格里第一次出现"两侧各有护栏、只有内侧那道被测到"的形状：G2 侧同一条判据抛的是运行期 `QuickSqlException`，那句消息由 `RelationshipTests.A_foreign_key_naming_an_unmapped_member_is_refused_at_startup_not_dropped` 钉住（钉的是文本，而两侧共用 `EntityContractFactory.MapRelationships` 那一份实现，所以消息只有一份），G1 侧那一半要有人真把它编译出来才看得见。**所以上面那句"别读成已经测过"从这一版起对三个 ID 成立，而不是只对两个**。**v0.25 起这一格整段翻正**：上面那句"要么引 analyzer-testing 基础设施、要么建一只故意编译失败的样本程序集，两者都没做"最后走的是**第三条路** —— 用 `CSharpGeneratorDriver` 在内存里驱动生成器（既没引 analyzer-testing 那套基础设施，也没建样本程序集），于是 `QuickSql001` / `QuickSql002` / `QuickSql004` 三颗 Error 加 `QuickSql003` 那颗 Info 现在各有断言口，"别读成已经测过"这句从本版起不再成立；现场写在 §13.1 第 1 项的 v0.25 复点（14 条 = 7 Fact + 7 行 InlineData）与 §14 那一格，那里同时写明**这一档判不到哪一半**（不钉"真挂上生成器的那次构建会不会失败"）。**而这一格原来那句"那两个负样本只能待在不挂生成器的项目里"今天仍然字面成立**：本版没有把生成器挂进 `QuickSql.Tests.Dialects`（挂了就让本项目的 `ConflictingTable` / `BadFk` 编译不过），它把负样本搬进了源文本字符串，那几个真类型照旧只钉 G2 的启动期抛点 —— 于是"两侧共用一份判定"这句话今天的形状是：**编译期那一半由字符串样本钉，运行期那一半由真类型钉，两者在同一个 `[Fact]` 里对拍消息文本**。
    **v0.16 多出来的那一条测的是「找不到主键」这一格**（`[InlineData(typeof(AuditRow))]`，属 ① 那件）：跟踪层（§8.2）要按主键建身份映射与 `WHERE`，而契约里 `PrimaryKey` 是**从声明里找**的 —— Fluent `IsKey`、`[Column(IsPrimary=Yes)]`、`[Key]` 三行 `||`，仓库里**没有**"有个叫 `Id` 的属性就自动是主键"那一级。`AuditRow` 三条都不占（它连 `Id` 都没有），于是两侧都该给出空主键 + 照常的列集合。**为什么不靠 §13.1 那批跟踪用例里的一条就够**：`A_table_without_a_primary_key_refuses_to_be_tracked_and_says_why` 问的是反射那一条路径（G2）认不认这张表，而生成器（G1）此刻对同一只实体也在算 `PrimaryKey` —— 两条路径在这里分歧的故障形状是"G2 拒绝跟踪、G1 却补出一只主键"，那种分歧只有把两侧摆在一起问一次才看得见，所以 `Both_paths_produce_the_same_contract` 收了它。这张表不进活库、不建 DDL，集成层没有它的账（§13.4 那 78 条里不含它，v0.18 之前的 68 条里也不含）。
@@ -2444,7 +2455,7 @@ PR 附件那一份长这样（`-j short --filter "*"`，1001 行）。**两套�
 | 换值只改外键列，不碰导航（导航与列各说各话） | `ResolveTempKeys` 写的是**列**（`_schema.SetValue(entity, ordinal, …)`，`ordinal` 取自 `_fkEdges` 里那些外键列序，`EntityTracker.cs:713-730`），它不认识导航属性 —— 这与"会话不认识导航成员"是同一族既有现状（`TrackingTests.A_navigation_or_unmapped_member_has_no_dirty_slot_to_toggle` 钉的就是导航没有脏槽位可翻）。于是两个方向各有一种不同步：① 只赋导航（`child.Project = parent`）而外键列留空 → 会话不读导航，写出去的是列手里那个值（`Guid.Empty` 或 0）；② 只赋列而导航里挂着另一只实例 → 换值之后列上是一颗真实键、导航里是另一只。**①那一半没有用例**（这一句是从代码路径读出来的：`_fkEdges` 只装列序，而"边只从注解与约定两档来"记在本节上面那格，两处相加得不到"会读导航"），②那一半今天连构造的必要都没有（导航本来不参与写）。**为什么 v0.21 不顺手把导航也同步**：那要先裁决"导航为准还是列为准"，是公开语义；而读侧缝合（`Include`）还没落地，此刻只在写侧改导航，得到的是一条"只有保存时认得"的怪规则 | **归你定**（"谁为准"是公开契约，本版不自决）。**重开条件**：`Include` 落地那天一并定 —— 那时读侧第一次同时手里有导航与列，冲突形状才看得见；或者第一次有人把 ① 当正常用法写。**这一格与上面"关系解析的两个来源与第三个来源"那格同族而不同事**：那一格说的是边从哪儿来，这一格说的是值往哪儿写 |
 | 按 FK 依赖拓扑排序（§8.2 那句"先插被依赖的、再删依赖方"） | **已落地**（v0.20，2026-09-22）：契约长出 `Relationships` 之后，`ChangeTracker.OrderedByDependency` 在写序里做了一次**稳定 Kahn** —— 插入与更新档内主端在前、删除整表反序、成环在碰驱动之前拒（`EnsureWriteOrderResolvable` 排在 `BeginTransaction` 前面），五处口径逐条在 §8.2 末"落地记录（v0.20：跨类型写序这一档上的五处口径）"。**它补不上的是同一句话的另一半**：排序只保证"父先写"，子的外键列今天填的是内存里那个值（调用方给的、或 0 / `Guid.Empty`），所以"顺序对"与"引用对"是两格。唯一能把这两格分辨开的现场是**主端用客户端生成的键**（`OrderingPathTests` 里那只 `Project` 的 `Id` 是调用方给的 `Guid`，于是插之前就有值可填），自增主键那一档连"有值可填"都不成立，归上一行 —— **那后半句在 v0.21 到期**：自增整型那一档现在由上面那行 `Tp` 给出了"插之前有值可填"（负数），并在语句构建之前换成真实键，于是"顺序对"与"引用对"第一次在同一批里同时成立，**条件是主端的键归库给、且是 `int`/`long`**。本段那句"子的外键列今天填的是内存里那个值（调用方给的、或 0 / `Guid.Empty`）"从今天起只对**非自增键**成立，原话保留是因为它就是 v0.20 那一版的现场 | 已交付"先后"这一半（P1）；"引用"那一半在 v0.21 由上面那行 `Tp` 接住了自增整型那一种，够不着的四种形状在那一行下面点名四行，级联在更下面 |
 | CodeFirst 不发 `FOREIGN KEY` 约束（§1.1 取舍表里那一行只列了补列/改精度/建索引三样） | **故意的，不是漏了**：`SqlServerCodeFirst.EmitCreateTable` 只发列、主键、索引，而集成夹具**必须**能种一行孤儿（`ReadPathTests` 那条左联用例种 `CustomerId = int.MaxValue`，§13.6 立的种子；`TrackingPathTests` 又写 `CustomerId = 4242`），任何一条真约束都会让"新库灌不进种子"成为第一件事。所以 v0.20 那条拓扑排序的裁判是**手工加上去的**（`Database.cs:1628` 起，按 `is_disabled = 0` 判断在场而不是"名字在不在"，并用 `DROP CONSTRAINT IF EXISTS` + `WITH NOCHECK ADD` 让它在已灌库上可重跑；先例是 `Database.EnsureInventoryItem`）。代价写明白：**约束不在场，"顺序错了"这件事在集成层只有 `QuickSqlMilestone → QuickSqlProject` 一根边上判得出**，其余关系排错不会响 | P2 随 DDL 一起做，触发条件 = 夹具换成"每场自建库/自建表"（那时孤儿种子改由用例自己种，约束就不挡路了）；在那之前先补 `Tp`，因为回填一改语句形状，这一格与上一格会同时有对象 |
-| CodeFirst 不发列默认值（§10.3 那份列契约的字段清单里没有这一格） | **【v0.39 落地销账】那一格补上了**：`ColumnContract.DefaultValue`（object?，null = 没配），声明侧两档——Fluent 的 `HasDefaultValue(object)` 与 DataAnnotations 的 `[DefaultValue]`（System.ComponentModel，Fluent 在上），G1 把字面量写成生成代码（值域在编译期先拦一遍，`QuickSql007`——当时编号 005，2026-11-30 因与跳过索引撞号拆出）、G2 反射读注解，门禁在 `EntityContractFactory.Complete` 收尾（G1 ∶ G2 共用一份）：值域只收常量字面量档（string ∶ bool ∶ 整型 ∶ 浮点 ∶ decimal——DateTime 冻建表时刻、byte[] 无字面量形、枚举字形各家不同），类型与列 CLR 型剥 Nullable 后精确同型，**自增/主键不收**（那一格跑在 `ApplyKeyConvention` 之后，约定命中的 Id 也逃不掉）。发射：九家 `EmitColumnDefinition` 各按本家字形发 `DEFAULT`（SQL Server `N''` ∶ MySQL 反斜杠转义 ∶ PG/SQLite/DuckDb `TRUE/FALSE` ∶ Oracle 血统/SQLite/GBase 8s/虚谷 `1/0`——布尔各自照本家的存储形），`StructureDiff` 的 NOT NULL 新列带默认值从"永远拒"翻成放行（`ADD COLUMN … DEFAULT … NOT NULL`，SQLite 那颗 313 ∶ 2811 的旧门禁同笔翻案），**默认值不参与形状补差比对**（`SchemaColumn` 读回侧没有这一格）。见证：离线 `DefaultValueTests` 九颗（契约 ∶ Fluent 座次 ∶ 三格门禁 ∶ 四家 golden——sqlserver/mysql/kingbase/dameng）＋ `StructureSyncTests` 两颗（放行 ∶ "默认值不算漂移"幂等）＋ 对拍名册添 `DefaultsRow`；真库 `DefaultValuePathTests` 两颗（建表带默认、裸 SQL 省列插入读回 ∶ 补列回填与新插入），sqlite/sqlserver 双绿 |
+| CodeFirst 不发列默认值（§10.3 那份列契约的字段清单里没有这一格） | **【v0.39 落地销账】那一格补上了**：`ColumnContract.DefaultValue`（object?，null = 没配），声明侧今天只剩一档（Fluent 的 `HasDefaultValue(object)` 已随反射兜底移除，只剩 DataAnnotations 的 `[DefaultValue]`（System.ComponentModel，Fluent 在上），G1 把字面量写成生成代码（值域在编译期先拦一遍，`QuickSql007`——当时编号 005，2026-11-30 因与跳过索引撞号拆出）、G2 反射读注解，门禁在 `EntityContractFactory.Complete` 收尾（G1 ∶ G2 共用一份）：值域只收常量字面量档（string ∶ bool ∶ 整型 ∶ 浮点 ∶ decimal——DateTime 冻建表时刻、byte[] 无字面量形、枚举字形各家不同），类型与列 CLR 型剥 Nullable 后精确同型，**自增/主键不收**（那一格跑在 `ApplyKeyConvention` 之后，约定命中的 Id 也逃不掉）。发射：九家 `EmitColumnDefinition` 各按本家字形发 `DEFAULT`（SQL Server `N''` ∶ MySQL 反斜杠转义 ∶ PG/SQLite/DuckDb `TRUE/FALSE` ∶ Oracle 血统/SQLite/GBase 8s/虚谷 `1/0`——布尔各自照本家的存储形），`StructureDiff` 的 NOT NULL 新列带默认值从"永远拒"翻成放行（`ADD COLUMN … DEFAULT … NOT NULL`，SQLite 那颗 313 ∶ 2811 的旧门禁同笔翻案），**默认值不参与形状补差比对**（`SchemaColumn` 读回侧没有这一格）。见证：离线 `DefaultValueTests` 九颗（契约 ∶ Fluent 座次 ∶ 三格门禁 ∶ 四家 golden——sqlserver/mysql/kingbase/dameng）＋ `StructureSyncTests` 两颗（放行 ∶ "默认值不算漂移"幂等）＋ 对拍名册添 `DefaultsRow`；真库 `DefaultValuePathTests` 两颗（建表带默认、裸 SQL 省列插入读回 ∶ 补列回填与新插入），sqlite/sqlserver 双绿 |
 | 关系解析的两个来源与第三个来源（§10.2） | 今天边的来源只有**注解层第 3 档**（`[ForeignKey]`，只读导航属性一侧的那颗）与**约定层**（`<导航名>Id`）。EF 那种反向形式 —— 在被引用侧写 `[ForeignKey("Dependent")]` —— **不读**，于是它的故障形状是"约定落空 ⇒ 根本没有边 ⇒ 排序不动 ⇒ 静默错序"，而这条链上没有任何一处会响（`RelationshipTests` 钉的是"只有列名而没有导航"这一种反向，不是这一种）。Fluent 那一格同样空着（没有 `HasOne/WithMany` 槽位），它是 §16 那一类公开签名决定，不在这格的范围里 | P2。重开条件：读侧一旦消费边（`Include` / 缝合路径），"静默没有边"就从"排序不动"升级成"补不出关联行"，那时必须补反向形式或给一条启动期提示 |
 | 级联（`Add`/`Remove` 沿导航传播） | 未落地，且今天是"没有这个行为"而不是"有行为但没测"：`EntityTracker` 不认识导航属性（`A_navigation_or_unmapped_member_has_no_dirty_slot_to_toggle` 钉的就是"导航成员没有脏槽位可翻"），`src/` 里 `Cascade` 两处命中都是 `Truncate_Cascade` 那个能力位、与会话无关。**v0.20 之后这一格的形状变了**：边已经在契约上（`Relationships`），于是它从"没有元数据可依"变成"元数据有了、沿边传播这个动作没有"，而动作要等的仍是上面 `Tp` 那一格 —— 引用没落地时沿边传播只会把 0 / `Guid.Empty` 传下去，那比不传播更糟。**这一句在 v0.21 只算结了一半**：`Tp` 落地之后，沿边传播在自增整型那一档已经传得出去有意义的值，于是这一格欠的从"引用没落地"换成了一句更要紧的 —— **传播要改谁的口**。级联 `Add` 得在 `Add(parent)` 里顺带 `Add` 子，而子只能从**导航**里拿到，也就是上面那行"换值只改外键列，不碰导航"点名的同一个未知量（导航是输入还是产物）。所以今天的阻塞不再写在 `Tp` 那一格，重开条件跟着换：**先定"导航为准还是列为准"，级联才有不矛盾的输入**（2026-09-22 复核：`Cascade` 在 `src/` 里仍是两处、仍是 `Truncate_Cascade` 那个能力位） | P1 的"增删改子图"那一半在这里；与 §10.7 的软删同批判 |
 | §12.5 的按列掩码**合并语句** | **已落地**（v0.19）：同掩码且多于一行的桶合成一条 `UPDATE [t0] SET … FROM [表] AS [t0] INNER JOIN (VALUES …) AS [t1] (…) ON 主键`，`WHERE` 就是 §12.4 第 2 项那条变更守卫，块大小沿用 §12.3 那一式；三道闸门（多于一行 / 不带并发列 / 每一列过得了 `IChangeGuard.Compares`）、两档 `Rows` 口径、以及"不进合并的桶退回逐条而不是多语句 batching"都写在 §12.5 第 1 项。**原稿这一格那句"两数不等就是没合并"从今天起要反着读**：合并档上 `Rows != StatementCount` 是常态（三行候选、一句语句、两行变化），它不再是"没合并"的信号；那句话只在逐条档仍然成立，所以报告读法变了而**没有**变松。**P1 行那句"100 个同结构实体只发 1 条 UPDATE"从今天起有对象了，但别读成已经按原文验过**：真库最大的一桶是 3 行、离线是 2 行，被验的是**形状维**（同掩码合、不同掩码不合、带 token 不合、预算不够就拆块），**规模维**（100 只）没有用例 | 合并本身结了，欠的拆成下面三行 |
