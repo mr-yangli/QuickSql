@@ -90,18 +90,53 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
         var parentContract = Engine.Model.Root.Contract
             ?? throw new QuickSqlException("Load 需要实体契约：根表位没有绑定实体。");
 
-        var navProperty = parentContract.ClrType.GetProperty(memberName)
-            ?? throw new QuickSqlException(
-                $"实体 {parentContract.ClrType.Name} 上没有名为 {memberName} 的属性。");
+        // 导航的子型取自父契约的两条边：集合边（生成器填 CollectionEdgeContract.ChildType）与
+        // 引用边（RelationshipContract.TargetType）。从前这两步是 GetProperty + 判 IEnumerable<T>，
+        // 而"这条边是不是集合导航"在契约里已经判过一次并落成两格——在这里再按名字翻 CLR 属性表，
+        // 是把同一个问题问第二遍，还多付一行 RequiresUnreferencedCode。
+        Type? collectionChild = null;
 
-        var childType = GetCollectionElementType(navProperty.PropertyType);
+        foreach (var collection in parentContract.Collections)
+            if (string.Equals(collection.MemberName, memberName, StringComparison.Ordinal))
+            {
+                collectionChild = collection.ChildType;
+                break;
+            }
 
-        if (childType is not null)
-            await LoadCollectionNavigationAsync(parents, parentContract, memberName, childType, ct).ConfigureAwait(false);
-        else
-            await LoadReferenceNavigationAsync(parents, parentContract, memberName, navProperty.PropertyType, ct).ConfigureAwait(false);
+        if (collectionChild is not null)
+        {
+            await LoadCollectionNavigationAsync(parents, parentContract, memberName, collectionChild, ct).ConfigureAwait(false);
+            return this;
+        }
 
-        return this;
+        Type? referenceTarget = null;
+
+        foreach (var relationship in parentContract.Relationships)
+            if (string.Equals(relationship.MemberName, memberName, StringComparison.Ordinal))
+            {
+                referenceTarget = relationship.TargetType;
+                break;
+            }
+
+        if (referenceTarget is not null)
+        {
+            await LoadReferenceNavigationAsync(parents, parentContract, memberName, referenceTarget, ct).ConfigureAwait(false);
+            return this;
+        }
+
+        // 两条边都没有 = 契约上没这根导航：成员名拼错、那是标量、被 [NotMapped] 排除、或对面不是实体。
+        // 只说契约里有什么——从前那句「上没有名为 X 的属性」是在谎称看过 CLR 属性表。
+        throw new QuickSqlException(
+            $"实体 {parentContract.ClrType.Name} 的契约上找不到导航 {memberName}，Load 接不上。" +
+            $"当前在册的集合导航：{Listed(parentContract.Collections.Select(static c => c.MemberName))}；" +
+            $"引用导航：{Listed(parentContract.Relationships.Select(static r => r.MemberName))}。");
+
+        static string Listed(IEnumerable<string> names)
+        {
+            var list = names.ToArray();
+
+            return list.Length == 0 ? "（无）" : string.Join("、", list);
+        }
     }
 
     /// <summary>引用导航补载（如 Load(o => o.Customer)）：父端有 FK 列指向目标 PK。
@@ -286,22 +321,6 @@ public sealed class DbSet<T> : QuickSqlQuery<T>, ITrackedSet<T> where T : class
         throw new QuickSqlException(
             $"实体 {contract.ClrType.Name} 上没有名为 {memberName} 的导航属性。" +
             $"已注册的关系：{string.Join(", ", contract.Relationships.Select(r => r.MemberName).DefaultIfEmpty("(无)"))}。");
-    }
-
-    [RequiresUnreferencedCode("按运行期 Type 反射判集合元素型。")]
-    [RequiresDynamicCode("按运行期 Type 反射判集合元素型。")]
-    static Type? GetCollectionElementType(Type type)
-    {
-        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>))
-            return type.GetGenericArguments()[0];
-
-        foreach (var iface in type.GetInterfaces())
-        {
-            if (iface.IsGenericType && iface.GetGenericTypeDefinition() == typeof(IEnumerable<>))
-                return iface.GetGenericArguments()[0];
-        }
-
-        return null;
     }
 
     /// <summary>补载/缝合那一条路的外键发现。三档与级联落键那三档同名同序（跟踪器侧的 ResolveCascadeForeignKey）：
