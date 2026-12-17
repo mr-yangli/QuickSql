@@ -255,13 +255,13 @@ IN_TYPES_LIST=True  TYPES_COUNT=1  TRYGET_AFTER_TYPEOF=True  RUNMODULE_OK=True
 > 与 `5b73e1a`/`0a94060` 判定、§2.3 的预算行；**默认口径与三处形状口径已按 §8 自决，可推翻**。
 > 仍挂着的只剩下面四件：1、2 是工作量，3、4 要外部条件。
 
-1. **1.3 的 fresh-process 夹具**：要真钉"只 `typeof`、从不实例化那一形算不算触达"，需要一个独立靶——
-   要么新增一颗只放实体、除本用例没人碰的小程序集，要么挂在 `QuickSql.Tests.AotSmoke` 那种自成进程的闸里。
-   做之前，那句承诺本册一律记作【未验证】。
+1. **1.3 的 fresh-process 夹具**：**已补仓内最小夹具**（2026-12-17）：`tests/QuickSql.Tests.TouchFixture`
+   （只放一颗 `[Table]` 实体，除用例之外无人命名）+ `A_type_touched_only_through_typeof_is_reached_and_can_build_sql`
+   （只做 `typeof`、不实例化不读静态成员，断言取数口命中且能出 SQL）。JIT 侧已由方言册钉住；AOT 侧那次仍是
+   `%TEMP%` 下临时双工程读数，未进仓。
 2. **§4 那三件回收**：`3210947`（IncludeMany 改取契约集合边，动的正是本轮重写过的 `QueryEngine.cs`）、
    `8a16b87`（多 ALC 边界实测）、`055f5cf` 与本线登记表的功能比对——比对结果只回头影响 §8.1 那条要不要改。
 3. **活库面（2026-12-16 补跑）**：已真跑 **四族**——SQLite 297/0/53、SQL Server 297/0/24、MySQL 297/0/38（259 格）、虚谷 297/0/65（232 格），四场 `Failed: 0`。**PostgreSQL 与 OceanBase 仍欠**：那一跑 292/297 是跳过，`database "quicksql_it" does not exist` 与 `Unable to connect to any of the specified MySQL hosts`——是环境没起，不是代码不过。补这两族只需要把实例与那颗库备好再跑同一场，不需要改册子。
-4. **发版：已定「先不发」（2026-12-16，用户拍板）**。所以这批继续攒在 `## 未发布` 节里，
-   `Directory.Build.props` 的 `<Version>` 与 NuGet 都不动；真要定版时按口径把节名改成版本号再标"待发布"。
-   发版前置的两件仍挂着（下面第 2、3 条），另外 §16.17 若按 §8.5 撤，销账要连着 §14 未完项表一起改——
-   那是文档活，不挡定版，但挡"这一版有什么"这句话说得清。
+4. **发版（2026-12-17 更新）**：准备按 **12.0.0** 发版——`Directory.Build.props` 的 `<Version>` 已翻 12.0.0、
+   CHANGELOG 节名已改 `## 12.0.0 — 待发布`；上包那天把「待发布」换成日期。§16.17 若按 §8.5 撤，销账要连着
+   §14 未完项表一起改——那是文档活，不挡定版，但挡"这一版有什么"这句话说得清。

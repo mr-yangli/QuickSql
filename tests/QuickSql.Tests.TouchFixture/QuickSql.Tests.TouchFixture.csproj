@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>QuickSql.Tests.TouchFixture</RootNamespace>
+    <Description>只放一颗 [Table] 实体的最小程序集：除触达用例从不被命名，用来钉「只 typeof、不实例化、不读静态成员也足以触达登记表」。</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\QuickSql.Core\QuickSql.Core.csproj" />
+    <ProjectReference Include="..\..\src\QuickSql.Generators\QuickSql.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

@@ -226,6 +226,68 @@ public sealed class GeneratedEntityRegistryTests
     }
 
     [Fact]
+    public void A_type_touched_only_through_typeof_is_reached_and_can_build_sql()
+    {
+        // QuickSql.Tests.TouchFixture 是只放这一颗实体的小程序集，全仓只有本用例命名它：
+        // 到 Assert.True 之前只做 typeof，不实例化、不读静态成员；Select<T>() 在断言之后才把它当泛型实参。
+        var type = typeof(QuickSql.Tests.TouchFixture.TouchOnlyEntity);
+
+        Assert.True(GeneratedEntityRegistry.TryGet(type, out var facts));
+        Assert.NotNull(facts);
+        Assert.Equal("QuickSqlTouchOnly", facts!.Table.Name);
+
+        var orm = new QuickSqlOrm(new QuickSqlOrmOptions
+        {
+            Provider = Provider,
+            ConnectionString = "Server=(localdb)\\fake;Database=test;",
+        });
+
+        var sql = orm.Select<QuickSql.Tests.TouchFixture.TouchOnlyEntity>().ToSql();
+
+        Assert.Contains("QuickSqlTouchOnly", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Re_registering_the_same_source_with_the_same_types_is_an_idempotent_replacement()
+    {
+        var (lookup, types) = DialectsGeneratedFacts();
+        var before = GeneratedEntityRegistry.Types.Count;
+
+        GeneratedEntityRegistry.Register(lookup, types);
+
+        Assert.Equal(before, GeneratedEntityRegistry.Types.Count);
+        Assert.True(GeneratedEntityRegistry.TryGet(typeof(LocalRow), out var facts));
+        Assert.NotNull(facts);
+    }
+
+    [Fact]
+    public void Re_registering_the_same_source_with_a_different_type_list_is_refused()
+    {
+        var (lookup, types) = DialectsGeneratedFacts();
+        var before = GeneratedEntityRegistry.Types.ToArray();
+        Type[] widened = [.. types, typeof(NotGenerated)];
+
+        var raised = Assert.Throws<InvalidOperationException>(() =>
+            GeneratedEntityRegistry.Register(lookup, widened));
+
+        Assert.Contains("同一来源", raised.Message, StringComparison.Ordinal);
+        Assert.Equal(before, GeneratedEntityRegistry.Types);
+    }
+
+    /// <summary>取本项目生成的那颗 <c>QuickSql.Generated.QuickSqlGeneratedMetadata</c> 的取数口与清单。
+    /// 不直接写类型名：本项目与 QuickSql.Tests.Common 各有一颗同名公开类，直接点名会撞 CS0436
+    /// （TreatWarningsAsErrors 下即错误），这也正是生产文档不让宿主硬点名它的原因。</summary>
+    static (GeneratedEntityLookup Lookup, Type[] Types) DialectsGeneratedFacts()
+    {
+        var metadata = typeof(LocalRow).Assembly.GetType("QuickSql.Generated.QuickSqlGeneratedMetadata", throwOnError: true)!;
+        var types = (Type[]) metadata.GetField("Types")!.GetValue(null)!;
+        var lookup = (GeneratedEntityLookup) Delegate.CreateDelegate(
+            typeof(GeneratedEntityLookup), metadata.GetMethod("TryGet")!);
+
+        return (lookup, types);
+    }
+
+    [Fact]
     public void An_explicit_lookup_answers_before_the_process_wide_one()
     {
         // 手工接线那一格：测试替身、按租户改表名那一类用法递进来一颗取数口，它先说话。

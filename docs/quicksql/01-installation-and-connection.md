@@ -15,9 +15,9 @@
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="QuickSql.Core" Version="11.0.0" />
-  <PackageReference Include="QuickSql.Providers.SqlServer" Version="11.0.0" />
-  <PackageReference Include="QuickSql.Generators" Version="11.0.0" />
+  <PackageReference Include="QuickSql.Core" Version="12.0.0" />
+  <PackageReference Include="QuickSql.Providers.SqlServer" Version="12.0.0" />
+  <PackageReference Include="QuickSql.Generators" Version="12.0.0" />
   <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.1" />
 </ItemGroup>
 ```
@@ -33,7 +33,7 @@ dotnet add package Microsoft.Data.SqlClient
 
 版本说明：
 
-- 版本跟 .NET 主版本走（.NET 11 → 11.x），发的是稳定档；11.0.0 起单目标 `net11.0`（`net10.0` 资产下线，见 CHANGELOG 破坏性条目）。安装时以 [nuget.org](https://www.nuget.org/packages/QuickSql.Core) 上实际可得的最新一颗为准（写作时点为 `11.0.0`，本仓源码版本见 [Directory.Build.props](../../Directory.Build.props)，各版本改了什么见 [CHANGELOG.md](../../CHANGELOG.md)）。
+- 版本跟 .NET 主版本走（.NET 11 → 11.x），发的是稳定档；11.0.0 起单目标 `net11.0`（`net10.0` 资产下线，见 CHANGELOG 破坏性条目）。安装时以 [nuget.org](https://www.nuget.org/packages/QuickSql.Core) 上实际可得的最新一颗为准（写作时点为 `12.0.0`，本仓源码版本见 [Directory.Build.props](../../Directory.Build.props)，各版本改了什么见 [CHANGELOG.md](../../CHANGELOG.md)）。
 - 刚推送的新版本装不到时，先清本机 NuGet HTTP 缓存：`dotnet nuget locals http-cache --clear`；或直接把版本号写死。
 - `QuickSql.Providers.PostgreSqlBase` / `OracleBase` / `MySqlBase` 三颗是血统基类包，由叶子包传递引入，**应用侧不直接装**。
 
@@ -66,14 +66,16 @@ var orm = new QuickSqlOrm(new QuickSqlOrmOptions
 });
 ```
 
-这条路径构造期零反射。生成器产出的实体注册表默认不必手递：各产出程序集的模块初始化器会把生成事实自登记进进程级 `GeneratedEntityRegistry`；需要显式指定 lookup（测试替身、手工接线）时才交给构造器（`Select<T>()` 等入口不再带反射税标注）：
+这条路径构造期零反射。生成器产出的实体注册表默认不必手递：各产出程序集的模块初始化器会把生成事实自登记进进程级 `GeneratedEntityRegistry`（`Select<T>()` 等入口不再带反射税标注）。
 
 ```csharp
-var schemas = new GeneratedEntitySchemaRegistry(provider, QuickSql.Generated.QuickSqlGeneratedMetadata.TryGet);
+var schemas = new GeneratedEntitySchemaRegistry(provider);
 var orm = new QuickSqlOrm(options, schemas);
 ```
 
-上例的 `lookup` 现在可省略、默认走进程级自登记；`GeneratedEntitySchemaRegistry` 是唯一注册表，未命中抛 `NotSupportedException`，没有反射兜底。
+`lookup` 可省略、默认走进程级自登记；显式指定 lookup 只用于测试替身、手工接线，递自己写的一颗 `GeneratedEntityLookup` 即可。**不要直接硬点名生成器产出的 `QuickSql.Generated.QuickSqlGeneratedMetadata`**：每个含实体的程序集都会产出一颗同名公开类，同时引用两座这样的程序集时源码里写这个名字会撞 CS0433。`GeneratedEntitySchemaRegistry` 是唯一注册表，未命中抛 `NotSupportedException`，没有反射兜底。
+
+进程级登记靠各程序集的模块初始化器：实测（.NET 11 CoreCLR 与 Native AOT 两侧）代码里只做 `typeof(T)` 或把 `T` 当泛型实参就足以触发；只有通过 `Assembly.LoadFrom` 等方式动态加载、且没有任何类型被代码命名过的程序集不在自动触达范围，这种程序集需要自己调一次 `GeneratedEntityRegistry.Register(TryGet, Types)`。
 
 ### 形态三：依赖注入（ASP.NET Core）
 

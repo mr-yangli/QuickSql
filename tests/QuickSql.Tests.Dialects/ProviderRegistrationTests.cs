@@ -22,7 +22,8 @@ public class ProviderRegistrationTests
 {
     /// <summary>把 <c>QuickSql.Tests.Common</c> 那一份程序集摸热：读同汇编的一颗静态属性即可，
     /// CLR 的模块初始化契约保证"取静态字段/属性"这一族动作之前会跑一次 <c>ModuleInitializer</c>。
-    /// <b>只写 <c>typeof(SqlServer)</c> 不够</b>——类型句柄不触发 initializer，本册第一次跑就踩过这个坑。
+    /// 实测（.NET 11 CoreCLR 与 Native AOT，见 <c>GeneratedEntityRegistry</c> 类注）宿主只做
+    /// <c>typeof</c> 也足以触发；但这里仍显式读一次静态属性，不把测试的去留押在触发规则的细节上——
     /// 少了这一句，<see cref="ProviderRegistry.Registered"/> 会是空集，测试红的其实是"初始化没跑"，
     /// 不是"表没铺"。</summary>
     static void TouchCommonAssemblyModuleInitializer() => _ = SqlServer.NoDriverFactory.Instance;

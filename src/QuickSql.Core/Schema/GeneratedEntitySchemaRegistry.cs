@@ -107,10 +107,11 @@ public sealed class GeneratedEntitySchemaRegistry : IEntitySchemaRegistry, IGene
         if (GeneratedEntityRegistry.TryGet(clrType, out var registered) && registered is not null)
             return registered;
 
-        // 落空不等于"没有事实"，也可能只是"那座程序集还没被执行到"：[ModuleInitializer] 靠 CLR 的隐式
-        // 触发（首次访问静态字段 / 首次调用方法 / 首次实例化），而 typeof(T) 与把 T 当泛型实参都不在
-        // 那三条里。这颗型已经握在手里，所以这里对它的模块强制跑一次构造器再重试——模块构造器一生
-        // 只跑一次，重试幂等，热路径（上面两级命中）一个字节都不多付。
+        // 落空不等于"没有事实"，也可能只是"那座程序集还没被执行到"。实测（.NET 11 CoreCLR 与
+        // Native AOT win-x64 两侧）：宿主只做 typeof(T) 或把 T 当泛型实参、不调方法、不读静态字段、
+        // 不实例化，就足以触发那座程序集的 [ModuleInitializer]，正常路径上面两级已经命中。
+        // 这里对它的模块强制跑一次构造器再重试只是主动兜底，不依赖运行期触发规则的细节——模块
+        // 构造器一生只跑一次，重试幂等，热路径（上面两级命中）一个字节都不多付。
         // 跑完仍落空，才是真没有事实，下面那句的成因③随之改口（见该句）。
         try
         {

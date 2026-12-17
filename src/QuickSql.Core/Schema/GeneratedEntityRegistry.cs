@@ -66,9 +66,16 @@ public static class GeneratedEntityRegistry
             }
 
             // 同一来源重登记是<b>替换</b>（幂等）：模块初始化跑过一次之后，宿主在组装根再显式调一次
-            // 是合法组合，而同一座程序集对同一颗类型只可能有一份生成事实。
+            // 是合法组合，而同一座程序集对同一颗类型只可能有一份生成事实。清单必须与已登记的那一份
+            // 逐型相同——替换时先换 entries 再换 types，这中间读方可能拿着旧 Types 快照来取数；
+            // 两份清单一旦不同，旧快照里就会有一颗在新 entries 里查不到的型，当场撞 NotSupportedException。
             if (sameSource is not null)
             {
+                if (!SameTypeSet(sameSource.Types, types))
+                    throw new InvalidOperationException(
+                        "同一来源重登记携带的实体清单与已登记的那一份不同：模块初始化器报的是本程序集的全部生成实体，" +
+                        "重登记必须是同一份清单（幂等替换）；换了清单说明调用方递错了取数口或手改了 Types。");
+
                 var replaced = new Entry[_entries.Length];
                 _entries.CopyTo(replaced, 0);
                 replaced[Array.IndexOf(replaced, sameSource)] = new Entry(lookup, (Type[])types.Clone());
@@ -88,6 +95,14 @@ public static class GeneratedEntityRegistry
             _entries = entries;
             RebuildTypes();
         }
+    }
+
+    static bool SameTypeSet(Type[] existing, Type[] incoming)
+    {
+        var left = new HashSet<Type>(existing);
+        var right = new HashSet<Type>(incoming);
+
+        return left.SetEquals(right);
     }
 
     /// <summary>清单 = 各条目所报类型的并集，按登记先后。逐型去重只是兜底（跨来源的重复在 Register

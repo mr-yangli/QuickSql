@@ -17,6 +17,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\QuickSql.Tests.Common\QuickSql.Tests.Common.csproj" />
+    <!-- 触达用的最小实体程序集：全册只有那一颗 typeof 用例命名它，别处不许摸。 -->
+    <ProjectReference Include="..\QuickSql.Tests.TouchFixture\QuickSql.Tests.TouchFixture.csproj" />
   </ItemGroup>
 
   <!-- 编译期负样本的断言口（§14）：这里把生成器当**普通程序集**引用，而不是像 QuickSql.Tests.Common
