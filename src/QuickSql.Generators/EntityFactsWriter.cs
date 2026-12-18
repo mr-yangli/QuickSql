@@ -35,7 +35,70 @@ static class EntityFactsWriter
         b.AppendLine();
         RenderFacts(b, model);
 
+        if (NeedsAccessors(model))
+        {
+            b.AppendLine();
+            RenderAccessors(b, model);
+        }
+
         return b.ToString();
+    }
+
+    static bool NeedsAccessors(EntityModel m)
+        => m.NewViaUnsafe
+           || m.Columns.Any(static c => c.Setter != SetterAccess.Direct)
+           || m.Relationships.Any(static r => HasGeneratedSetter(r) && r.Setter != SetterAccess.Direct);
+
+    static bool HasGeneratedSetter(RelationshipModel r)
+        => r.IsCollection
+            ? r.CollectionWritable && (r.CollectionAppendable || r.CollectionListCompatible)
+            : r.Writable;
+
+    /// <summary>生成代码够不着的构造器与 setter 的访问口：非泛型声明类型走 [UnsafeAccessor]（零反射），
+    /// 泛型声明类型（UnsafeAccessor 不支持）走 GeneratedSetterAccess 的表达式委托 + DynamicDependency 保元数据。</summary>
+    static void RenderAccessors(StringBuilder b, EntityModel m)
+    {
+        var accessors = m.Name + "Accessors";
+
+        b.AppendLine("static class " + accessors)
+         .AppendLine("{");
+
+        if (m.NewViaUnsafe)
+        {
+            b.AppendLine("    [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Constructor)]")
+             .AppendLine("    internal static extern " + m.Entity + " New();")
+             .AppendLine();
+        }
+
+        foreach (var column in m.Columns)
+            if (column.Setter != SetterAccess.Direct)
+                RenderSetterAccessor(b, m, column.Member, column.SetterDeclaringType, column.ClrType, column.Setter);
+
+        foreach (var relationship in m.Relationships)
+            if (HasGeneratedSetter(relationship) && relationship.Setter != SetterAccess.Direct)
+                RenderSetterAccessor(b, m, relationship.Member, relationship.SetterDeclaringType, relationship.SetterValueType, relationship.Setter);
+
+        b.AppendLine("}");
+    }
+
+    static string NewExpression(EntityModel m)
+        => m.NewViaUnsafe ? m.Name + "Accessors.New()" : "new " + m.Entity + "()";
+
+    static void RenderSetterAccessor(StringBuilder b, EntityModel m, string member, string declaringType, string valueType, SetterAccess kind)
+    {
+        if (kind == SetterAccess.Unsafe)
+        {
+            b.AppendLine("    [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = \"set_" + member + "\")]")
+             .AppendLine("    internal static extern void Set_" + member + "(" + declaringType + " target, " + valueType + " value);")
+             .AppendLine();
+        }
+        else
+        {
+            b.AppendLine("    [global::System.Diagnostics.CodeAnalysis.DynamicDependency(global::System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.NonPublicProperties | global::System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicProperties, typeof(" + declaringType + "))]")
+             .AppendLine("    static global::System.Action<" + m.Entity + ", " + valueType + "> __Create_Set_" + member + "() => global::QuickSql.Materialization.GeneratedSetterAccess.Create<" + m.Entity + ", " + valueType + ">(\"" + member + "\");")
+             .AppendLine("    internal static readonly global::System.Action<" + m.Entity + ", " + valueType + "> Set_" + member + " = __Create_Set_" + member + "();")
+             .AppendLine();
+        }
     }
 
     static void RenderSchema(StringBuilder b, EntityModel m)
@@ -59,7 +122,7 @@ static class EntityFactsWriter
          .AppendLine()
          .AppendLine("    public " + Metadata + "EntityContract Contract => _contract;")
          .AppendLine()
-         .AppendLine("    public " + type + " New() => new " + type + "();")
+         .AppendLine("    public " + type + " New() => " + NewExpression(m) + ";")
          .AppendLine()
          .AppendLine("    public object? GetValue(" + type + " entity, int ordinal) => ordinal switch")
          .AppendLine("    {");
@@ -81,7 +144,14 @@ static class EntityFactsWriter
          .AppendLine("        {");
 
         for (var i = 0; i < m.Columns.Count; i++)
-            b.AppendLine("            case " + i + ": entity." + m.Columns[i].Member + " = " + Converter + ".To<" + m.Columns[i].ClrType + ">(value); break;");
+        {
+            var column = m.Columns[i];
+            var assignment = column.Setter == SetterAccess.Direct
+                ? "            case " + i + ": entity." + column.Member + " = " + Converter + ".To<" + column.ClrType + ">(value); break;"
+                : "            case " + i + ": " + m.Name + "Accessors.Set_" + column.Member + "(entity, " + Converter + ".To<" + column.ClrType + ">(value)); break;";
+
+            b.AppendLine(assignment);
+        }
 
         b.AppendLine("            default: throw OutOfRange(ordinal);")
          .AppendLine("        }")
@@ -105,16 +175,19 @@ static class EntityFactsWriter
         if (m.Columns.Any(c => c.DirectArm is not null))
             b.AppendLine("        var ops = plan.Ops;");
 
-        b.AppendLine("        var entity = new " + type + "();")
+        b.AppendLine("        var entity = " + NewExpression(m) + ";")
          .AppendLine();
 
         for (var i = 0; i < m.Columns.Count; i++)
         {
             var column = m.Columns[i];
+            var value = column.DirectArm is { } arm
+                ? Direct + arm + "(reader, from + " + i + ", ops[" + i + "])"
+                : Converter + ".Read<" + column.ClrType + ">(reader, from + " + i + ")";
 
-            b.AppendLine(column.DirectArm is { } arm
-                ? "        entity." + column.Member + " = " + Direct + arm + "(reader, from + " + i + ", ops[" + i + "]);"
-                : "        entity." + column.Member + " = " + Converter + ".Read<" + column.ClrType + ">(reader, from + " + i + ");");
+            b.AppendLine(column.Setter == SetterAccess.Direct
+                ? "        entity." + column.Member + " = " + value + ";"
+                : "        " + m.Name + "Accessors.Set_" + column.Member + "(entity, " + value + ");");
         }
 
         b.AppendLine()
@@ -285,14 +358,21 @@ static class EntityFactsWriter
                 b.AppendLine("                NavigationReader = static o => (object?)(((" + m.Entity + ")o)." + relationship.Member + "),")
                  .AppendLine("                CascadeEnter = static (sink, o) => sink.Enter(((" + m.Entity + ")o), (((" + m.Entity + ")o)." + relationship.Member + "), " + Lit(relationship.Member) + "),");
 
-                // 集合缝合的四把委托里的后三把（读口 NavigationReader 已在上面）：只对「公共非 init 写口 +
-                // 声明类型可追加（ICollection<TChild>）」这一档生成，其余形状留 null 退回 MemberAccessors.BindCollection。
-                // 全是强类型 lambda：造表口是字面 new List<TChild>()（AOT 裁剪看得见，不再 Expression.New 被裁的 ctor），
-                // 追加口把集合强转成声明类型再 Add（与 MemberAccessors.BindCollection 可追加那一臂的 target=声明类型同口径），写口直接强转赋值。
-                if (relationship.CollectionWritable && relationship.CollectionAppendable)
+                // 集合缝合的四把委托里的后三把（读口 NavigationReader 已在上面）：可追加的声明类型
+                // 强转成声明类型再 Add；只读但可由 List<TChild> 赋值的声明形态（IEnumerable / IReadOnlyList 等）
+                // 以 List<TChild> 为中转——与 MemberAccessors 反射退路同一口径，写口直接强转（或经生成的访问口）。
+                // 写口仍须非 init（CollectionWritable）；只读属性留 null 走 MemberAccessors.BindCollection。
+                if (relationship.CollectionWritable && (relationship.CollectionAppendable || relationship.CollectionListCompatible))
                 {
-                    b.AppendLine("                CollectionSetter = static (o, v) => (((" + m.Entity + ")o)." + relationship.Member + ") = (" + relationship.CollectionType + ")v!,")
-                     .AppendLine("                CollectionAdd = static (c, i) => ((" + relationship.CollectionType + ")c).Add((" + relationship.TargetType + ")i),")
+                    var setter = relationship.Setter == SetterAccess.Direct
+                        ? "static (o, v) => (((" + m.Entity + ")o)." + relationship.Member + ") = (" + relationship.CollectionType + ")v!"
+                        : "static (o, v) => " + m.Name + "Accessors.Set_" + relationship.Member + "(((" + m.Entity + ")o), (" + relationship.SetterValueType + ")v!)";
+                    var addTarget = relationship.CollectionAppendable
+                        ? relationship.CollectionType
+                        : "global::System.Collections.Generic.List<" + relationship.TargetType + ">";
+
+                    b.AppendLine("                CollectionSetter = " + setter + ",")
+                     .AppendLine("                CollectionAdd = static (c, i) => ((" + addTarget + ")c).Add((" + relationship.TargetType + ")i),")
                      .AppendLine("                NewCollection = static () => new global::System.Collections.Generic.List<" + relationship.TargetType + ">(),");
                 }
             }
@@ -301,8 +381,12 @@ static class EntityFactsWriter
                 // to-one 的缝回写口：直接强转赋值，导航缝合（拆查/Include/Load）每行只调这把 lambda。
                 // v! 把 object? 收成 object 再转目标型：null 经引用型强转仍是 null（与 MemberAccessors
                 // 的 Expression.Convert 运行期语义逐字一致），编译期不欠可空警告。
-                // 只读/protected set/init 的导航不带这一格（Writable=false），消费侧退回编译委托。
-                b.AppendLine("                NavigationWriter = static (o, v) => (((" + m.Entity + ")o)." + relationship.Member + ") = (" + relationship.TargetType + ")v!,");
+                // 只读/init 的导航不带这一格（Writable=false），消费侧退回编译委托。
+                var setter = relationship.Setter == SetterAccess.Direct
+                    ? "static (o, v) => (((" + m.Entity + ")o)." + relationship.Member + ") = (" + relationship.TargetType + ")v!"
+                    : "static (o, v) => " + m.Name + "Accessors.Set_" + relationship.Member + "(((" + m.Entity + ")o), (" + relationship.SetterValueType + ")v!)";
+
+                b.AppendLine("                NavigationWriter = " + setter + ",");
             }
 
             b.AppendLine("            },");

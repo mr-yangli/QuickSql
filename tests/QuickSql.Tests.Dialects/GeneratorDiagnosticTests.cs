@@ -102,30 +102,42 @@ public sealed class GeneratorDiagnosticTests
     // ---------- QuickSql003：不满足生成条件的形状是 Error ----------
 
     [Fact]
-    public void A_non_public_parameterless_constructor_reds_with_the_reason_and_the_way_out()
+    public void An_entity_without_a_parameterless_constructor_reds_with_the_reason_and_the_way_out()
     {
-        var red = Assert.Single(CompileTimeProbe.Probe(PrivateCtorEntitySource).Errors);
+        var red = Assert.Single(CompileTimeProbe.Probe(NoParameterlessCtorEntitySource).Errors);
 
         Assert.Equal("QuickSql003", red.Id);
         Assert.Equal(DiagnosticSeverity.Error, red.Severity);
-        Assert.Contains("没有公共无参构造器", red.GetMessage(), StringComparison.Ordinal);
-        Assert.Contains("public 的无参构造器", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("没有无参构造器", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("无参构造器（public / protected / internal 都可以", red.GetMessage(), StringComparison.Ordinal);
         Assert.Contains("没有反射兜底", red.GetMessage(), StringComparison.Ordinal);
-        Assert.Contains("class PrivateCtorEntity", CompileTimeProbe.TextAt(red), StringComparison.Ordinal);
+        Assert.Contains("class NoParameterlessCtorEntity", CompileTimeProbe.TextAt(red), StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("public string? Code { get; protected set; } = \"\";")]
-    [InlineData("public string? Code { get; private set; } = \"\";")]
-    [InlineData("public string? Code { get; init; } = \"\";")]
-    public void A_write_path_that_is_not_publicly_writable_reds_the_whole_entity(string codeMember)
+    [Fact]
+    public void Protected_constructor_and_non_public_setters_are_accepted_and_get_generated_accessors()
     {
-        var run = CompileTimeProbe.Probe(RestrictedWriteEntitySource(codeMember));
+        var run = CompileTimeProbe.Probe(ProtectedAbpStyleEntitySource);
+
+        Assert.Empty(run.Diagnostics);
+
+        var source = run.Text("QuickSqlGeneratedProtectedAbpStyleEntity.g.cs");
+
+        Assert.Contains("UnsafeAccessorKind.Constructor", source, StringComparison.Ordinal);
+        Assert.Contains("UnsafeAccessorKind.Method", source, StringComparison.Ordinal);
+        Assert.Contains("GeneratedSetterAccess.Create<", source, StringComparison.Ordinal);
+        Assert.Contains("Name = \"set_Version\"", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_init_only_property_reds_the_whole_entity()
+    {
+        var run = CompileTimeProbe.Probe(RestrictedWriteEntitySource("public string? Code { get; init; } = \"\";"));
 
         var red = Assert.Single(run.Errors);
 
         Assert.Equal("QuickSql003", red.Id);
-        Assert.Contains("Code 不是公共可读写的", red.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains("Code 是 init-only", red.GetMessage(), StringComparison.Ordinal);
         Assert.Contains("用 [NotMapped] 把它排除出列", red.GetMessage(), StringComparison.Ordinal);
 
         // 报错时不产出那颗实体的事实，也不产出共用取数口：否则被挡住的仍是一份编不过的源码。
@@ -444,7 +456,8 @@ public sealed class GeneratorDiagnosticTests
     [InlineData(ConflictingLengthsSource)]
     [InlineData(IndexOnUnmappedMemberSource)]
     [InlineData(BadForeignKeySource)]
-    [InlineData(PrivateCtorEntitySource)]
+    [InlineData(NoParameterlessCtorEntitySource)]
+    [InlineData(ProtectedAbpStyleEntitySource)]
     [InlineData(NoColumnEntitySource)]
     [InlineData(GenericEntitySource)]
     [InlineData(PrivateNestedEntitySource)]
@@ -580,6 +593,37 @@ public sealed class GeneratorDiagnosticTests
             private PrivateCtorEntity() { }
 
             public int Id { get; set; }
+        }
+        """;
+
+    const string NoParameterlessCtorEntitySource = CompileTimeProbe.Header + """
+        [Table("QuickSqlNoParameterlessCtor")]
+        public class NoParameterlessCtorEntity
+        {
+            public NoParameterlessCtorEntity(int id) { }
+
+            public int Id { get; set; }
+        }
+        """;
+
+    const string ProtectedAbpStyleEntitySource = CompileTimeProbe.Header + """
+        public abstract class SampleAbpBase<TKey>
+        {
+            protected SampleAbpBase() { }
+
+            public virtual TKey Id { get; protected set; } = default!;
+        }
+
+        [Table("QuickSqlProtectedAbpStyle")]
+        public class ProtectedAbpStyleEntity : SampleAbpBase<System.Guid>
+        {
+            protected ProtectedAbpStyleEntity() { }
+
+            public virtual string? Name { get; protected internal set; }
+
+            public virtual string? PrivateNote { get; private set; }
+
+            public virtual int Version { get; protected set; }
         }
         """;
 

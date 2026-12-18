@@ -81,7 +81,7 @@ static class EntityFactsBuilder
         if (!VisibleToGeneratedCode(entity))
             return Blocked(outcome, entity, at, "对生成的源码不可见", "把它和它的外层类型都声明成 public 或 internal");
 
-        // 生成的 New/FromRow 都写 `new T()`：抽象类即使有公共无参构造也不能实例化，
+        // 生成代码要造出实体实例（字面 `new T()` 或 `[UnsafeAccessor(Constructor)]`）：抽象类两者都造不出，
         // 不能把它当成普通的「不生成」放过去，否则产出的源码必然编译失败。
         // 静态类没有实例构造器，仍由下面既有的 QuickSql003 门槛拒绝，不扩大这条诊断的形状。
         if (entity.IsAbstract && !entity.IsStatic)
@@ -93,19 +93,22 @@ static class EntityFactsBuilder
             return outcome;
         }
 
-        // 物化器写的是字面的 `new T()`，非公共的无参构造在生成侧编不出来。
+        // 无参构造器不再要求 public：ABP 一类实体写 protected X()。生成代码够得着的（public / 同程序集
+        // internal / protected internal）直接 new，够不着的用生成的 [UnsafeAccessor(Constructor)] 造实例。
         var parameterless = entity.InstanceConstructors
-            .FirstOrDefault(static c => c.Parameters.IsEmpty && c.DeclaredAccessibility == Accessibility.Public);
+            .FirstOrDefault(static c => c.Parameters.IsEmpty);
 
         if (parameterless is null)
-            return Blocked(outcome, entity, at, "没有公共无参构造器", "给它一个 public 的无参构造器（带参构造与工厂方法可以照留）");
+            return Blocked(outcome, entity, at, "没有无参构造器", "给它一个无参构造器（public / protected / internal 都可以；带参构造与工厂方法可以照留）");
 
         // required 是"构造时必须赋值"那一格语言约束：生成的那份字面 `new T()` 落在 CS9035，而错位在
         // .g.cs 里，消费方看不出是自己那颗实体招的。构造器自己挂 [SetsRequiredMembers] 是点名豁免
         // （作者已经保证这一形给全了），不挡。
         if (Find(parameterless.GetAttributes(), SetsRequiredMembers) is null && RequiredMembers(entity) is { Count: > 0 } lockedMembers)
             return Blocked(outcome, entity, at, "带着 required 成员 " + string.Join("、", lockedMembers),
-                "去掉 required、用 [Required] 表达必填（它进校验尺子而不改构造形状），或给那颗公共无参构造器挂 [SetsRequiredMembers]");
+                "去掉 required、用 [Required] 表达必填（它进校验尺子而不改构造形状），或给那颗无参构造器挂 [SetsRequiredMembers]");
+
+        var newViaUnsafe = parameterless.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal);
 
         // [Table] 只认实体自己挂着的那一颗：生成器就是被它触发的，基类那一颗管不到派生类的表名。
         var dataTable = Find(entity.GetAttributes(), DataSchemaTable);
@@ -117,6 +120,7 @@ static class EntityFactsBuilder
             Entity = TypeExpression(entity),
             EntityName = entity.Name,
             Name = GeneratedName(entity),
+            NewViaUnsafe = newViaUnsafe,
             TableName = Text(dataTable, 0, "Name") ?? entity.Name,
             TableSchema = Text(dataTable, -1, "Schema"),
             // 表备注：[Description]（System.ComponentModel）在前，文档注释排最末——
@@ -150,7 +154,7 @@ static class EntityFactsBuilder
                 continue;
             }
 
-            var facts = ColumnOf(property, model, outcome, at, ref conflicts, xmlDocComments);
+            var facts = ColumnOf(property, entity, model, outcome, at, ref conflicts, xmlDocComments);
 
             if (facts is not null)
                 model.Columns.Add(facts);
@@ -356,7 +360,7 @@ static class EntityFactsBuilder
 
     /// <summary>调用点已经判过"显式排除"与"这一格是不是列的形状"，所以这里只做逐层取值。</summary>
     static ColumnModel? ColumnOf(
-        IPropertySymbol property, EntityModel model, BuildOutcome outcome, Location entityLocation, ref bool conflicts, bool xmlDocComments)
+        IPropertySymbol property, INamedTypeSymbol entity, EntityModel model, BuildOutcome outcome, Location entityLocation, ref bool conflicts, bool xmlDocComments)
     {
         var declared = DeclaredAttributes(property);
         var column = Find(declared, QuickSqlColumn);
@@ -379,21 +383,33 @@ static class EntityFactsBuilder
             return null;
         }
 
-        // 物化器按列序直接赋值、键读口直接取值，所以读写口都得是公共的；init 由编译器把着不许事后赋值。
-        // 元数据程序集里的 init 在语法树上没有身影，符号自己带着那一格。
-        var writable = property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } && !IsInitOnly(property);
-
-        if (property.GetMethod is not { DeclaredAccessibility: Accessibility.Public } || !writable)
+        // 读口仍须公共（列值要按列序读出来）；写口不再限 public：ABP 一类实体写 protected / protected internal set，
+        // 生成代码按 setter 的可达性选直接赋值、生成的 UnsafeAccessor 或表达式委托兜底。init 仍拒绝。
+        if (property.GetMethod is not { DeclaredAccessibility: Accessibility.Public })
         {
             outcome.Diagnostics.Add(Diagnostic.Create(
                 QuickSqlDiagnostics.NotGenerated, entityLocation,
-                $"实体 {model.EntityName} 的属性 {property.Name} 不是公共可读写的（init 或受限 set）："
-                + "物化器要按列序直接读写属性，QuickSql 没有反射兜底。请把读写口放开为 public，或用 [NotMapped] 把它排除出列。"));
+                $"实体 {model.EntityName} 的属性 {property.Name} 没有公共读取口（get）："
+                + "物化器与查询要按列序读属性。请把 get 放开为 public，或用 [NotMapped] 把它排除出列。"));
 
             conflicts = true;
 
             return null;
         }
+
+        if (property.SetMethod is not { } setter || setter.IsInitOnly || IsInitOnly(property))
+        {
+            outcome.Diagnostics.Add(Diagnostic.Create(
+                QuickSqlDiagnostics.NotGenerated, entityLocation,
+                $"实体 {model.EntityName} 的属性 {property.Name} 是 init-only（或没有 set）："
+                + "物化器按列序构造完成后要再赋值，init 写不了。请改成普通 set（protected / internal 等非公共 set 也可以），或用 [NotMapped] 把它排除出列。"));
+
+            conflicts = true;
+
+            return null;
+        }
+
+        var setterAccess = ClassifySetter(property, entity, out var setterDeclaringType);
 
         var name = property.Name;
         var declaredLength = Number(column, -1, "Length");
@@ -461,6 +477,8 @@ static class EntityFactsBuilder
             IsString = Core(type).SpecialType == SpecialType.System_String,
             DirectArm = DirectArmOf(type),
             CanBeNull = !(type.IsValueType && !IsNullableValue(type)),
+            Setter = setterAccess,
+            SetterDeclaringType = setterDeclaringType,
         };
     }
 
@@ -607,7 +625,11 @@ static class EntityFactsBuilder
         foreach (var property in navigations)
         {
             var declared = ForeignKeyOf(property);
-
+            var writable = IsWritable(property);
+            var setterAccess = SetterAccess.Direct;
+            var setterDeclaringType = "";
+            if (writable)
+                setterAccess = ClassifySetter(property, entity, out setterDeclaringType);
             // 集合那一格：外键成员在子端那张表上，这里换算不了也不该换算（子端契约此刻未必存在）。
             // 声明只带着成员名走，真到了级联要用那一刻才解，解不出就响。约定那一档同理不在编译期判。
             if (CollectionElementOf(property.Type) is { } child)
@@ -622,8 +644,12 @@ static class EntityFactsBuilder
                     IsCollection = true,
                     Cascade = !IsNoCascade(property, entity),
                     CollectionType = TypeExpression(property.Type),
-                    CollectionWritable = HasPublicWrite(property),
+                    CollectionWritable = writable,
                     CollectionAppendable = IsAppendableCollection(property.Type, child),
+                    CollectionListCompatible = IsListAssignableCollection(property.Type, child),
+                    Setter = setterAccess,
+                    SetterDeclaringType = setterDeclaringType,
+                    SetterValueType = TypeExpression(property.Type),
                 });
 
                 continue;
@@ -650,7 +676,10 @@ static class EntityFactsBuilder
                     Members = [.. declared],
                     Layer = "DataAccessAnnotation",
                     Note = $"[ForeignKey(\"{string.Join(",", declared)}\")]",
-                    Writable = HasPublicWrite(property),
+                    Writable = writable,
+                    Setter = setterAccess,
+                    SetterDeclaringType = setterDeclaringType,
+                    SetterValueType = TypeExpression(property.Type),
                 });
 
                 continue;
@@ -669,7 +698,10 @@ static class EntityFactsBuilder
                 Members = [convention],
                 Layer = "Convention",
                 Note = $"约定：{property.Name} ⇒ {convention}",
-                Writable = HasPublicWrite(property),
+                Writable = writable,
+                Setter = setterAccess,
+                SetterDeclaringType = setterDeclaringType,
+                SetterValueType = TypeExpression(property.Type),
             });
         }
     }
@@ -714,6 +746,15 @@ static class EntityFactsBuilder
         return false;
     }
 
+    /// <summary>声明形态本身不可追加、但能直接接住 List&lt;TChild&gt; 的标准只读集合接口
+    /// （IEnumerable / IReadOnlyCollection / IReadOnlyList）。数组与自定义只读类不在此列：
+    /// List&lt;T&gt; 赋不过去，仍走 MemberAccessors 的反射退路按原口径报错。</summary>
+    static bool IsListAssignableCollection(ITypeSymbol type, ITypeSymbol element)
+        => Core(type) is INamedTypeSymbol { IsGenericType: true } named
+           && named.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic"
+           && named.MetadataName is "IEnumerable`1" or "IReadOnlyCollection`1" or "IReadOnlyList`1"
+           && SymbolEqualityComparer.Default.Equals(named.TypeArguments[0], element);
+
     static bool IsICollectionOf(ITypeSymbol type, ITypeSymbol element)
         => type is INamedTypeSymbol { IsGenericType: true, ConstructedFrom.SpecialType: SpecialType.System_Collections_Generic_ICollection_T } named
            && SymbolEqualityComparer.Default.Equals(named.TypeArguments[0], element);
@@ -739,10 +780,40 @@ static class EntityFactsBuilder
         return members.Length > 0 ? members : null;
     }
 
-    /// <summary>公共且非 init 的写口：生成的读写器按列序直接赋值，导航的生成写口也是一句强转赋值。
+    /// <summary>非 init 的写口：生成代码按可达性选路径（直接赋值 / UnsafeAccessor / 表达式委托兜底）。
     /// init 由编译器把着不许事后赋值；元数据程序集里的 init 在语法树上没有身影，符号自己带着那一格。</summary>
-    static bool HasPublicWrite(IPropertySymbol property)
-        => property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } && !IsInitOnly(property);
+    static bool IsWritable(IPropertySymbol property)
+        => property.SetMethod is { IsInitOnly: false } && !IsInitOnly(property);
+
+    /// <summary>生成代码写这颗属性的路径：
+    /// ① public，或 internal / protected internal 且 setter 声明在实体自己的程序集里 ⇒ 直接赋值；
+    /// ② 其余可达性（protected、private、private protected、跨程序集的 internal 等）且声明类型不是泛型
+    ///    ⇒ 生成的 [UnsafeAccessor]；
+    /// ③ 声明类型是泛型（如 Entity&lt;TKey&gt;.Id，[UnsafeAccessor] 不支持泛型目标）⇒ 表达式委托兜底。</summary>
+    static SetterAccess ClassifySetter(IPropertySymbol property, INamedTypeSymbol entity, out string declaringType)
+    {
+        var setter = property.SetMethod!;
+        var declaring = property.ContainingType;
+        declaringType = TypeExpression(declaring);
+
+        if (setter.DeclaredAccessibility == Accessibility.Public)
+            return SetterAccess.Direct;
+
+        if (setter.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedOrInternal
+            && SymbolEqualityComparer.Default.Equals(setter.ContainingAssembly, entity.ContainingAssembly))
+            return SetterAccess.Direct;
+
+        return IsGeneric(declaring) ? SetterAccess.Reflected : SetterAccess.Unsafe;
+    }
+
+    static bool IsGeneric(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
+            if (current.IsGenericType)
+                return true;
+
+        return false;
+    }
 
     static void IndexesOf(INamedTypeSymbol entity, EntityModel model, BuildOutcome outcome, Location at, bool alreadyFailed)
     {
@@ -859,7 +930,7 @@ static class EntityFactsBuilder
         };
     }
 
-    /// <summary>源码里写的 init 只在语法树上有身影（符号上那一格由 HasPublicWrite 另问），所以回到语法树问一句。</summary>
+    /// <summary>源码里写的 init 只在语法树上有身影（符号上那一格由 setter.IsInitOnly 另问），所以回到语法树问一句。</summary>
     static bool IsInitOnly(IPropertySymbol property)
         => property.DeclaringSyntaxReferences.Any(static reference
             => reference.GetSyntax(default) is PropertyDeclarationSyntax { AccessorList: { } accessors }

@@ -61,6 +61,20 @@ public class SeededShop
     public List<ShopCert> Certs { get; protected set; } = [new ShopCert { Id = -1, No = "预置的一颗" }];
 }
 
+/// <summary>声明形态不可追加（<c>IReadOnlyList&lt;T&gt;</c>）但写口受保护：生成器以 List&lt;T&gt; 为中转
+/// 生成四把委托；写回口走生成的 setter 访问口，不再退回只认 public setter 的反射退路。</summary>
+[Table("QuickSqlCertShop")]
+public class ReadOnlyListViewShop
+{
+    public int Id { get; set; }
+
+    [QuickColumn(Length = 32)]
+    public string? Name { get; set; }
+
+    [DaSchema.ForeignKey("ShopId")]
+    public IReadOnlyList<ShopCert>? Certs { get; protected set; }
+}
+
 /// <summary>集合里的一只证件：外键列 <c>ShopId</c> 由三颗父型导航上的 <c>[ForeignKey]</c> 点名，
 /// 与 <see cref="Rack"/>→<see cref="ShelfSlot"/> 同属点名的那一档（父型名字进不了 <c>ShopId</c> 的约定）。</summary>
 [Table("QuickSqlShopCert")]

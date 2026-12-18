@@ -124,8 +124,9 @@ public static class MemberAccessors
     /// <summary>契约感知的集合绑定：G1 在集合边上带了生成的四把委托（读口 <c>NavigationReader</c> +
     /// 写口 <c>CollectionSetter</c> + 追加 <c>CollectionAdd</c> + 造表 <c>NewCollection</c>）时直接喂零反射构造器，
     /// IncludeMany/补载每行只调生成 lambda，不再 MakeGeneric/编译表达式树/Expression.New(List&lt;T&gt; ctor)——
-    /// AOT 全裁剪下 List&lt;T&gt; 无参构造被裁的那条边界由此消失。边上没带（生成器判为不可写 / 非追加形状）时
-    /// 退回按名反射的 <see cref="BindCollection(Type,string,Type,string)"/>，行为与迁移前逐字一致。
+    /// AOT 全裁剪下 List&lt;T&gt; 无参构造被裁的那条边界由此消失。边上没带（只读 / init / 数组与自定义只读类
+    /// 这类生成器不镜像的形状）时退回按名反射的 <see cref="BindCollection(Type,string,Type,string)"/>，
+    /// 行为与迁移前逐字一致。
     /// 标注跟着退路走（与 NavigationWriter 消费侧同一手法）：生成委托那条路运行期不碰反射。</summary>
     [RequiresUnreferencedCode("退路按运行期类型与成员名定位集合属性。")]
     [RequiresDynamicCode("退路的四把委托是编译出来的表达式树（含 MakeGeneric）。")]

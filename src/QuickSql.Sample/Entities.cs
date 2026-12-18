@@ -100,7 +100,7 @@ public class SkuTotal
     public decimal Amount { get; set; }
 }
 
-/// <summary>原生 SQL 的报表行（示例 §9.1）。形状要求只有「公共无参构造 + 公共可写属性」这一条：
+/// <summary>原生 SQL 的报表行（示例 §9.1）。形状要求只有「任意可见性的无参构造 + 公共 getter 与可写 setter」这一条：
 /// 手写 SQL 交回来的列序由那句 SQL 决定，所以这一族口按<em>列名对属性名</em>装配，不按位置。</summary>
 public class CustomerReport
 {

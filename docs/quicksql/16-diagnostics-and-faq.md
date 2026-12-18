@@ -65,13 +65,13 @@ var sql = orm.Select<Order>().Where(o => o.Id == 7).ToSql();
 `QuickSql.Generators` 没装（或源码引用没按 `OutputItemType="Analyzer"` 挂）。NuGet 装法装上即生效；实体不标 `[Table]` 的也要装（provider 登记靠它）。
 
 ### Q：编译报 `QuickSql003`？
-它是 **Error**：实体带 `[Table]` 却不满足源生成条件——无 public 无参构造器（`protected`/`internal` 那一档也算）、读写口非 public（含 `init`）、C# `required` 成员（沿基类链查；必填请用 `[Required]` 表达，确实要锁构造就给那颗 public 无参构造器挂 `[SetsRequiredMembers]`）、泛型实体、嵌在泛型外层里的实体、`file` 修饰符的实体、抽象类（那是 `QuickSql006`）、一个可映射公共属性都没有。QuickSql 没有反射兜底，所以不满足生成条件就是编译期拒绝，请改实体形状或用注解表达映射。未标 `[Table]` 的类型生成器看不见，被当实体用时运行期抛 `NotSupportedException`。
+它是 **Error**：实体带 `[Table]` 却不满足源生成条件——没有无参构造器（任意可见性都可以，`protected`/`internal`/私有 均支持，只要有一颗无参构造器即可；只有带参构造器时才会报）、属性是 `init`-only 或没有公共 get（非 public setter 如 `protected` / `protected internal` / `internal` / `private` 已支持）、C# `required` 成员（沿基类链查；必填请用 `[Required]` 表达，确实要锁构造就给那颗无参构造器挂 `[SetsRequiredMembers]`）、泛型实体、嵌在泛型外层里的实体、`file` 修饰符的实体、抽象类（那是 `QuickSql006`）、一个可映射公共属性都没有。QuickSql 没有反射兜底，所以不满足生成条件就是编译期拒绝，请改实体形状或用注解表达映射。未标 `[Table]` 的类型生成器看不见，被当实体用时运行期抛 `NotSupportedException`。
 
 ### Q：编译报 `QuickSql008`（唯一的 Warning）？
 那颗类继承了带 `[Table]` 的基类而自己没有 `[Table]`。生成器只认挂在类型自己那一颗的 `[Table]`，所以它不会被生成，一旦当实体用就在运行期第一次解析被注册表拒。两条出路：要入库就自己挂一颗 `[Table]`（基类的列排在前面，自己的列接在后面）；确定它是领域子类、不入库，就 `#pragma warning disable QuickSql008`。它走 Warning 而不是 Error 正是因为后一种写法是合法的。
 
 ### Q：为什么我的属性没被映射成列？
-按序自查：① `[NotMapped]`？② 只有 getter（"有没有写口"这一格今天还问**是谁的写口**：`{ get; protected set; }` 是 QuickSql003 编译期拒绝，不是"照常映射"）？③ 是导航属性（被识别为关系）？④ 是集合属性？读 `orm.Schemas.Contract<T>()` 的 `Columns` 一眼定案。
+按序自查：① `[NotMapped]`？② 只有 getter（"有没有写口"这一格今天还问**是谁的写口**：`{ get; init; }` 是 QuickSql003 编译期拒绝，不是"照常映射"；`{ get; protected set; }` / `{ get; protected internal set; }` 等非公共 setter 已支持）？③ 是导航属性（被识别为关系）？④ 是集合属性？读 `orm.Schemas.Contract<T>()` 的 `Columns` 一眼定案。
 
 ### Q：插入后 `Id` 没回填？
 看 [03 篇回填表](03-insert.md#4-自增键回填)：Oracle 系（Oracle/达梦/神通）**要自增键必抛**；批量回填各家档位不同；`ExecuteIdentityAsync` 的返回值是键本身、不回写实体。Oracle 系的替代：客户端生成主键（Guid/雪花）或插入后回查。

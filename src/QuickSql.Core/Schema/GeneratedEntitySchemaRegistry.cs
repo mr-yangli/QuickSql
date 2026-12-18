@@ -20,7 +20,7 @@ public interface IGeneratedEntityTypes
 /// 加一次冻结表查找，没有锁）。命中时全程零反射、零表达式树、零 MakeGenericType，所以类上不带 RUC/RDC。
 /// <para><b>没有反射兜底</b>：未命中当场抛 NotSupportedException，而不是静默退回任何解析。未命中的原因只有两类——
 /// 那个类型没有标 [Table]（生成器看不见它），或者编译它的那个项目没把 QuickSql.Generators 挂作 Analyzer。
-/// 带 [Table] 却不满足生成条件的形状（init 或受限写口、没有公共无参构造器、泛型、抽象类）由 QuickSql003
+/// 带 [Table] 却不满足生成条件的形状（init-only 或无公共 get、没有无参构造器、泛型、抽象类）由 QuickSql003
 /// 在编译期报错，运行期等不到它们。</para>
 /// <para>取数口有两个来源：构造时显式递进来的那一份先问（测试替身、手工接线），其次是进程级的
 /// <see cref="GeneratedEntityRegistry"/>——各程序集的模块初始化器自登记，默认入口不必手递。</para></summary>

@@ -13,16 +13,16 @@ namespace QuickSql.Materialization;
 /// 之后每次执行只带一张一次性对照表——这一口是报表出口，一句 SQL 套在循环里跑几百次是常态用法，
 /// 每执行一次问一遍属性会把"加载可以反射、调用不行"在这一支上破掉。匹配规则：对不上任何属性的列忽略
 /// （手写 SQL 常带辅助列），属性拿不到列的留默认值（那句 SQL 少选一列的正当结果），一颗属性都没对上时抛
-/// （整行全默认值的对象是"看起来完全合理"的空壳）。形状要求「无参构造 + 公共可写属性」；构造器 DTO 与
+/// （整行全默认值的对象是"看起来完全合理"的空壳）。形状要求「无参构造（可见性不限） + 可写属性（get 公共、setter 可见性不限）」；构造器 DTO 与
 /// record 不支持——参数顺序在这一口没有对应物，低层口 AdoExecutor.QueryAsync 自己给委托才是那种形状的落点。</summary>
 public static class RawRowReader
 {
     static readonly ConcurrentDictionary<Type, object> Plans = new();
 
-    /// <summary>给一句原生 SQL 造一行读取器：可直读的标量形状读第 0 列，其余按「无参构造 + 公共可写属性」装配。
+    /// <summary>给一句原生 SQL 造一行读取器：可直读的标量形状读第 0 列，其余按「无参构造 + 可写属性」装配。
     /// 每次执行调一次（AdoExecutor 那几个原生口就是这么用的），按型缓存的那一份只存与结果集无关的东西，
     /// 列序号活在返回的这张一次性对照表里。</summary>
-    [RequiresUnreferencedCode("行出口按运行期类型找公共可写属性，并为每颗属性建一次读口。")]
+    [RequiresUnreferencedCode("行出口按运行期类型找可写属性，并为每颗属性建一次读口。")]
     [RequiresDynamicCode("行出口用表达式树编译属性读口、写口与构造函数委托。")]
     public static Func<DbDataReader, T> Create<T>()
     {
@@ -61,7 +61,7 @@ public static class RawRowReader
         readonly Action<T, DbDataReader, int>[] columnSetters;
         readonly Func<T> factory;
 
-        [RequiresUnreferencedCode("按运行期类型找无参构造与公共可写属性。")]
+        [RequiresUnreferencedCode("按运行期类型找无参构造与可写属性。")]
         [RequiresDynamicCode("把构造与属性读写编译成委托。")]
         public Plan()
         {
@@ -73,13 +73,13 @@ public static class RawRowReader
                     "构造器 DTO 与 record 请走低层口自己给 Func<DbDataReader, T>（列序由 SQL 决定，参数顺序在这里没有对应物）。");
 
             var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(p => p.CanWrite && p.GetIndexParameters().Length == 0)
+                .Where(p => p.GetSetMethod(nonPublic: true) is not null && p.GetIndexParameters().Length == 0)
                 .ToArray();
 
             if (properties.Length == 0)
                 throw new QuickSqlException(
-                    $"{type.Name} 上没有公共可写属性，结果集没有地方落。" +
-                    "要么给属性加公共 setter，要么走低层口自己给 Func<DbDataReader, T>。");
+                    $"{type.Name} 上没有可写属性，结果集没有地方落。" +
+                    "要么给属性加 setter（可见性不限），要么走低层口自己给 Func<DbDataReader, T>。");
 
             Names = [.. properties.Select(p => p.Name)];
             columnSetters = [.. properties.Select(ColumnSetter)];
@@ -126,7 +126,7 @@ public static class RawRowReader
 
             if (matched == 0)
                 throw new QuickSqlException(
-                    $"原生 SQL 的结果集里没有一列对得上 {typeof(T).Name} 的公共属性：" +
+                    $"原生 SQL 的结果集里没有一列对得上 {typeof(T).Name} 的可写属性：" +
                     $"结果集是 [{string.Join("、", columns)}]，属性是 [{string.Join("、", Names)}]。" +
                     "整行默认值的对象不是结果，它只是一句选错了列名的 SQL。");
         }
@@ -134,16 +134,16 @@ public static class RawRowReader
         /// <summary>一颗属性的「按序号读 + 直接赋」委托：读口（<c>ValueConverter.Read&lt;TProp&gt;</c>）与
         /// 写口（typed 属性赋值）在同一棵表达式树里合成一只 <c>Action&lt;T, DbDataReader, int&gt;</c>，
         /// 值从读口出来直接落进属性、不经 object。泛型实例在建计划时闭一次、编译成委托，之后每行不再问类型。
-        /// 属性来自 <c>GetProperties(Public|Instance)</c> 且已滤 <c>CanWrite</c>，故 <c>Expression.Property</c>
-        /// 的赋值口必然存在且可及；<c>Assign</c> 两侧同为 <c>property.PropertyType</c>，无隐式加宽。</summary>
+        /// 属性来自 <c>GetProperties(Public|Instance)</c> 且已滤 <c>GetSetMethod(nonPublic: true) != null</c>，
+        /// 写口直接调 <c>property.GetSetMethod(nonPublic: true)</c> 得到的 setter；<c>Expression.Call</c>
+        /// 的实参类型与 <c>ValueConverter.Read&lt;TProp&gt;</c> 的返回类型同为 <c>property.PropertyType</c>，无隐式加宽。</summary>
         [RequiresDynamicCode("把 ValueConverter.Read<TProp> 与属性赋值合成一只 typed 委托。")]
         static Action<T, DbDataReader, int> ColumnSetter(PropertyInfo property)
         {
-            // 公共写口那道闸照旧（旧形状由 MemberAccessors.Setter 的 GetSetMethod() ?? throw 把守）：
-            // CanWrite 对「公共 get + 私有 set」也为真，而 Expression.Assign 会照私有 setter 赋值/或在
-            // 编译期给出看不懂的错——两者都不是那句可行动的「没有公共写口」。合成委托前先复现这道判据。
-            if (property.GetSetMethod() is null)
-                throw new QuickSqlException($"{typeof(T).Name}.{property.Name} 没有公共写口：原生 SQL 的行出口只能装配「无参构造 + 公共可写属性」的形状。");
+            // 非公共 setter（protected / internal / private 等，ABP 一类实体的常态）也收：表达式树里
+            // 直接调那颗 setter（JIT 编译；AOT 下走解释执行）。连 setter 都没有的属性在 Plan 构造时已滤掉。
+            var write = property.GetSetMethod(nonPublic: true)
+                ?? throw new QuickSqlException($"{typeof(T).Name}.{property.Name} 没有可写 setter：原生 SQL 的行出口只能装配「无参构造 + 可写属性」的形状。");
 
             var read = typeof(ValueConverter)
                 .GetMethod(nameof(ValueConverter.Read), BindingFlags.Public | BindingFlags.Static)!
@@ -153,9 +153,7 @@ public static class RawRowReader
             var reader = Expression.Parameter(typeof(DbDataReader), "reader");
             var ordinal = Expression.Parameter(typeof(int), "ordinal");
 
-            var assign = Expression.Assign(
-                Expression.Property(entity, property),
-                Expression.Call(read, reader, ordinal));
+            var assign = Expression.Call(entity, write, Expression.Call(read, reader, ordinal));
 
             return Expression.Lambda<Action<T, DbDataReader, int>>(assign, entity, reader, ordinal).CompileAotSafe();
         }

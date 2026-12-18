@@ -5,8 +5,10 @@
 // 模块初始化器在 Native AOT 下的行为与 JIT 档一致，但只有真的发布一次才算量过：这一颗就是那次发布。
 // IncludeMany 的集合缝合走生成的集合委托（造表/追加/写回都是强类型 lambda，零 MakeGeneric/零表达式树/零
 // Expression.New(List<T> ctor)），在本闸里是断言：List<T> 公共写口这一档 AOT 全裁剪下也跑得动（字面 new 裁剪看得见）。
-// 标量列的 protected set / init 自 G2 退场起是 QuickSql003 编译期拒绝（那颗实体根本不生成），不再是"退回反射"
-// 的一形；这里说的是**导航**那一族的其余形状——只读集合、非追加集合（数组 / IEnumerable）、受限写口的导航——
+// 标量列的 init 自 G2 退场起是 QuickSql003 编译期拒绝（那颗实体根本不生成），不再是"退回反射"
+// 的一形；标量列的 protected / protected internal / private 等非公共 setter 与 protected 无参构造器自 12.0.0 起支持，
+// 本闸用 SmokeAbpRole 实跑：protected 构造、UnsafeAccessor Method（非泛型基类/本类）与表达式委托（泛型基类 Id）都在 AOT 产物里走一遍。
+// 这里说的**导航**其余形状——只读集合、数组 / 自定义只读类等生成器不镜像的形态、init 写口的导航——
 // 仍走 MemberAccessors 的启动期编译委托（反射边界），不在本闸靶子形状里，生成器保守不镜像。
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Text;
@@ -98,6 +100,33 @@ try
     var withMany = await orm.Select<SmokeCustomer>().IncludeMany(c => c.Orders!).Where(c => c.Id == customer.Id).ToListAsync();
     Check(withMany.Count == 1 && withMany[0].Orders?.Count == 1,
         $"IncludeMany 集合缝合（生成集合委托，customers={withMany.Count}, orders={withMany.FirstOrDefault()?.Orders?.Count.ToString() ?? "null"}）");
+
+    // ── ABP 风格实体：protected 构造 / 非公共 setter / 泛型基类反射写口，AOT 产物里实跑一遍 ──
+    var abpSchema = orm.Schemas.Schema<SmokeAbpRole>();
+    var abpContract = abpSchema.Contract;
+    var abpId = Guid.NewGuid();
+    var abpNow = new DateTime(2026, 12, 17, 8, 30, 0, DateTimeKind.Utc);
+    var abpRole = abpSchema.New();
+
+    void SetAbp(string member, object? value)
+        => abpSchema.SetValue(abpRole, Array.IndexOf(abpContract.Columns, abpContract.ByMember[member]), value);
+
+    SetAbp(nameof(SmokeAbpRole.Id), abpId);
+    SetAbp(nameof(SmokeAbpRole.CreationTime), abpNow);
+    SetAbp(nameof(SmokeAbpRole.BaseCode), "AOT-B");
+    SetAbp(nameof(SmokeAbpRole.Name), "aot-role");
+    SetAbp(nameof(SmokeAbpRole.EntityVersion), 5);
+    SetAbp(nameof(SmokeAbpRole.PrivateNote), "aot-private");
+
+    Check(abpRole.GetType() == typeof(SmokeAbpRole), "ABP 风格 protected 构造器造出实体本身");
+
+    await orm.Insert(abpRole).ExecuteAffrowsAsync();
+
+    var abpRows = await orm.Select<SmokeAbpRole>().ToListAsync();
+    var storedRole = abpRows.SingleOrDefault(r => r.Id == abpId);
+    Check(storedRole is { CreationTime: var storedTime, BaseCode: "AOT-B", Name: "aot-role", EntityVersion: 5, PrivateNote: "aot-private" }
+          && storedTime == abpNow,
+        $"ABP 风格实体的非公共 setter 读写往返（rows={abpRows.Count}）");
 }
 catch (Exception ex)
 {
@@ -137,4 +166,40 @@ public class SmokeOrder
 public class SmokeBare
 {
     public int Id { get; set; }
+}
+
+/// <summary>ABP 风格：非泛型基类 protected 构造 + protected set（UnsafeAccessor Method 路径）。</summary>
+public abstract class SmokeAbpAudit
+{
+    protected SmokeAbpAudit()
+    {
+    }
+
+    public virtual DateTime CreationTime { get; protected set; }
+}
+
+/// <summary>ABP 风格泛型基类：protected 构造 + protected set（UnsafeAccessor 不支持泛型目标，走表达式委托）。</summary>
+public abstract class SmokeAbpBase<TKey> : SmokeAbpAudit
+{
+    protected SmokeAbpBase()
+    {
+    }
+
+    public virtual TKey Id { get; protected set; } = default!;
+
+    public virtual string? BaseCode { get; protected set; }
+}
+
+[Table("AotSmokeAbpRole")]
+public class SmokeAbpRole : SmokeAbpBase<Guid>
+{
+    protected SmokeAbpRole()
+    {
+    }
+
+    public virtual string Name { get; protected internal set; } = "";
+
+    public virtual int EntityVersion { get; protected set; }
+
+    public virtual string? PrivateNote { get; private set; }
 }

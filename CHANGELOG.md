@@ -8,11 +8,14 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
 > - 分档为 新增 / 变更 / 修复 / 移除；标 **破坏性** 的改动，消费方升级时要动代码。
 > - 版本日期取该版本在 NuGet 上可还原之日，不是提交日。
 
-## 12.0.0 — 待发布
+## 12.0.0 — 2026-12-17
 
 ### 新增
 
+- **支持 ABP 风格实体：非公共无参构造器与非公共 setter（2026-12-17）**：带 `[Table]` 的实体不再要求 public 无参构造器与 public setter。① 无参构造器任意可见性均可用（`protected IdentityRole() { }`、`internal`、`private protected`、`private` 都收）；生成代码够不着的由生成的 `[UnsafeAccessor(UnsafeAccessorKind.Constructor)]` 造实例（运行时类型仍是实体本身，不是派生垫片），只有没有无参构造器时才报 QuickSql003。② 列的 setter 可为 `protected` / `protected internal` / `internal` / `private protected` / `private`（属性 get 仍须 public）；同程序集的 `public` / `internal` / `protected internal` 直接赋值，非泛型声明类型上的非公共 setter 走生成的 `[UnsafeAccessor(UnsafeAccessorKind.Method)]`（零反射），声明在泛型基类上的（如 ABP `Entity<TKey>.Id { get; protected set; }`，UnsafeAccessor 不支持泛型目标）走 `GeneratedSetterAccess` 的缓存表达式委托（JIT 编译为委托、Native AOT 下解释执行，生成代码带 `[DynamicDependency]` 保元数据）。③ 导航属性的非 init 写口（含集合 `CollectionSetter`）同步支持非公共 setter；只读接口形态的可写集合（`IEnumerable<T>` / `IReadOnlyCollection<T>` / `IReadOnlyList<T>`）也由生成器以 `List<T>` 为中转补四把委托，不再退回只认 public setter 的反射退路；`RawRowReader`（原生 SQL 行出口）也改为接受非公共 setter；`init`-only 属性仍由 QuickSql003 编译期拒绝。判据：新增 `AbpStyleRole` 实体（泛型基类 + 非泛型基类跨程序集、protected 无参构造、protected/protected internal/private setter）与 `AbpStyleEntityTests` 两颗用例（`SetValue`/`GetValue`/`New` 与 `Read` 物化全列），`RawAdoTests` 新增行出口非公共 setter 用例，`GeneratedEntityRegistryTests` 新增只读集合非公共写口用例，Native AOT 冒烟加入 `SmokeAbpRole` 实跑；离线方言册 **1792/0 失败**，AOT win-x64 真发布 **14 项 PASS / failures=0**，SQLite 集成 **297/0/53 跳过**。
+
 - **同步范围可以筛：`orm.SyncStructure(scope)` / `SyncStructureAsync(scope, ct)`**（2026-12-16，G2 退场的收尾）：`scope` 传一份 `IReadOnlyList<Type>` 就只同步点名的那几张实体，`SchemaSyncer` 里"摸过哪几张"与"问进程级全量清单"那两步回退整个跳过；传 `null` 即沿用既有口径，行为逐字不变。这一格填的是反射兜底退场后留下的真口子——进程级登记表是**按程序集到齐的，不按库分**，所以多库同进程的宿主拿到的是别人的清单：里面只要有一颗声明了本库没配的 `[DataSource]` 集群，同步在入口就抛 `集群 report 不在册（在册的是 main）`。**这不是推演**：备份线上有一条现场撞过的账（`b15fb44`），本笔把那句并回 13 篇 §6 并给出口。13 篇同时写明"每座库各递一份筛过的清单"，而不是把 Shared 那份全量交给每一座。判据：新增离线用例 `Scoped_SyncBuildsOnlyTheNamedEntities`（只建点名的那一张、DDL 里没有全量清单上的别的表）；红证是把 `scope` 置为忽略后当场红——建出一整批表。
+
 - **登记表触达口径落成仓内用例，并写进公开文档（2026-12-17）**：新增最小实体程序集 `tests/QuickSql.Tests.TouchFixture`（只放一颗 `[Table]` 实体，全仓只有该用例命名它）与 `A_type_touched_only_through_typeof_is_reached_and_can_build_sql`——用例只做 `typeof(T)`（不实例化、不读静态成员、不传泛型实参），断言 `GeneratedEntityRegistry.TryGet` 命中且 `orm.Select<T>().ToSql()` 发得出 SQL；此前这条触达结论只来自 `%TEMP%` 下的一次性双工程探针，不在册。`01-installation-and-connection.md` 同时写明：实测 JIT 与 Native AOT 两侧都靠模块初始化器自动触达，只有 `Assembly.LoadFrom` 这类动态加载且没有任何类型被代码命名过的程序集需自行调用 `GeneratedEntityRegistry.Register(TryGet, Types)`；文档里直接点名 `QuickSql.Generated.QuickSqlGeneratedMetadata` 的显式 lookup 示例已撤掉（多程序集同引用时会撞 CS0433/CS0436）。判据：方言册 **1788/0 失败**（原 1785 + 新增 3 颗）。
 
 ### 变更

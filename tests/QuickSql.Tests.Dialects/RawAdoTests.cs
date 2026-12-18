@@ -283,7 +283,38 @@ public sealed class RawAdoTests
 
         var computed = Checks.Raised<QuickSqlException>(() => RawRowReader.Create<NoWrite>());
 
-        Assert.Contains("公共可写属性", computed.Message, StringComparison.Ordinal);
+        Assert.Contains("可写属性", computed.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Non_public_constructors_and_setters_are_written_by_name()
+    {
+        // ABP 风格实体：protected 无参构造、泛型基类 protected set、跨程序集非泛型基类 protected set、
+        // 本类 protected internal / protected / private set——行出口按属性名装配时全部要写得进去。
+        var id = Guid.NewGuid();
+        var now = new DateTime(2026, 12, 17, 9, 0, 0, DateTimeKind.Utc);
+
+        using var reader = new RawReader(
+            ("Id", typeof(Guid), new[] { id }, null),
+            ("CreationTime", typeof(DateTime), new[] { now }, null),
+            ("BaseCode", typeof(string), new[] { "B-raw" }, null),
+            ("Name", typeof(string), new[] { "raw-admin" }, null),
+            ("TenantId", typeof(Guid), new[] { Guid.Empty }, new[] { true }),
+            ("EntityVersion", typeof(int), new[] { 4 }, null),
+            ("PrivateNote", typeof(string), new[] { "raw-private" }, null),
+            ("IsPublic", typeof(bool), new[] { true }, null));
+
+        var row = First<AbpStyleRole>(reader);
+
+        Assert.Equal(typeof(AbpStyleRole), row.GetType());
+        Assert.Equal(id, row.Id);
+        Assert.Equal(now, row.CreationTime);
+        Assert.Equal("B-raw", row.BaseCode);
+        Assert.Equal("raw-admin", row.Name);
+        Assert.Null(row.TenantId);
+        Assert.Equal(4, row.EntityVersion);
+        Assert.Equal("raw-private", row.PrivateNote);
+        Assert.True(row.IsPublic);
     }
 
     [Fact]

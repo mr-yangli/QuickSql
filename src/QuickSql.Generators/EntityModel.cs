@@ -15,6 +15,10 @@ sealed class EntityModel
     /// <summary>生成类名：嵌套链折成一个标识符，保证同编译期内不撞名。</summary>
     public string Name = "";
 
+    /// <summary>true = 无参构造器不能从生成代码直接调（protected / private protected / private），
+    /// 由生成的 <c>[UnsafeAccessor(Constructor)]</c> 造实例。</summary>
+    public bool NewViaUnsafe;
+
     public string TableName = "";
 
     public string? TableSchema;
@@ -117,6 +121,12 @@ sealed class ColumnModel
     /// 则两侧编号对不上、静默退回装箱口——能错的方向是"没变快"，不是"读错值"。</summary>
     public string? DirectArm;
 
+    /// <summary>这一列怎么写回去：直接赋值 / 生成的 UnsafeAccessor / 表达式委托兜底。</summary>
+    public SetterAccess Setter;
+
+    /// <summary>setter 声明所在的类型表达式（UnsafeAccessor 的形参类型、Reflected 的 DynamicDependency 目标）。</summary>
+    public string SetterDeclaringType = "";
+
     /// <summary>非空值类型装箱后不可能是 null ⇒ 必填检查是死代码，生成器不写。</summary>
     public bool CanBeNull;
 }
@@ -197,24 +207,39 @@ sealed class RelationshipModel
     /// <summary>级联开关，缺省开；[NoCascade]（打在实体或这根导航上）折成 false。</summary>
     public bool Cascade = true;
 
-    /// <summary>to-one 导航有没有公共非 init 写口：有生成器才写 NavigationWriter lambda，
-    /// 没有（只读 / protected set / init）留 null，消费侧退回 MemberAccessors 的编译委托。
-    /// 与列的 writable 判据同一颗（公共 set 且非 init），不另立口径。</summary>
+    /// <summary>to-one 导航有没有非 init 写口：有生成器才写 NavigationWriter（直接赋值 / 生成的访问口），
+    /// 没有（只读 / init）留 null，消费侧退回 MemberAccessors 的编译委托。
+    /// 与列的 writable 判据同一颗（任意可达性的非 init set），不另立口径。</summary>
     public bool Writable;
+
+    /// <summary>导航写口的赋值方式（Writable 为真时有效）。</summary>
+    public SetterAccess Setter;
+
+    /// <summary>setter 声明所在的类型表达式（UnsafeAccessor 的形参类型、Reflected 的 DynamicDependency 目标）。</summary>
+    public string SetterDeclaringType = "";
+
+    /// <summary>导航属性的声明类型表达式（写口形参与生成的委托值类型）。</summary>
+    public string SetterValueType = "";
 
     /// <summary>集合导航的声明类型表达式（如 global::System.Collections.Generic.List&lt;Child&gt;）。
     /// 生成 CollectionAdd 的强转目标与 CollectionSetter 的赋值目标都用它——与 MemberAccessors
     /// 里「appendable 时 target = property.PropertyType」同一口径。</summary>
     public string CollectionType = "";
 
-    /// <summary>集合导航有没有公共非 init 写口（与 to-one 的 Writable 同一判据）。
-    /// 有才能生成 CollectionSetter（整只写回）；protected set/只读/init 留 false。</summary>
+    /// <summary>集合导航有没有非 init 写口（与 to-one 的 Writable 同一判据）。
+    /// 有才能生成 CollectionSetter（整只写回）；只读/init 留 false。</summary>
     public bool CollectionWritable;
 
     /// <summary>集合导航的声明类型可不可追加（实现 ICollection&lt;TChild&gt;，即有 Add(TChild)）。
     /// 这是运行期 appendable = GetMethod("Add",[elementType]) 的编译期保守子集：List/ICollection/IList/Collection
-    /// 都实现 ICollection&lt;T&gt; 故为 true；IEnumerable/IReadOnlyList/数组为 false。只与 CollectionWritable 同时为 true
-    /// 才生成四把委托；其余形状留 null，缝合走 MemberAccessors 的启动期编译委托（行为不变）。
+    /// 都实现 ICollection&lt;T&gt; 故为 true；IEnumerable/IReadOnlyList/数组为 false。
+    /// 与 CollectionWritable 同时为 true 生成四把委托（CollectionAdd 强转声明类型 Add）；
+    /// 否则仅在 CollectionListCompatible 为 true 时以 List&lt;TChild&gt; 为中转生成四把委托。
     /// 保守是为了不在生成期镜像错形状。</summary>
     public bool CollectionAppendable;
+
+    /// <summary>非追加声明形态但能接住 List&lt;TChild&gt;（IEnumerable&lt;T&gt; / IReadOnlyCollection&lt;T&gt; /
+    /// IReadOnlyList&lt;T&gt; 且元素型匹配）。这一类与公共写口时的 MemberAccessors 反射退路同口径：
+    /// 造表口交 List&lt;TChild&gt;、写口按声明类型强转；写口为非公共 setter 时同样走生成的访问口。</summary>
+    public bool CollectionListCompatible;
 }

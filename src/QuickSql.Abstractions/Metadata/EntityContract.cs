@@ -31,8 +31,9 @@ public sealed record RelationshipContract(
 {
     public required OriginTrace Origin { get; init; }
 
-    /// <summary>导航写口（把子实体缝回父实体这一格）。生成器写的是编译期 lambda；不可写的形状（只读、
-    /// protected set、init）留 null——消费侧 null 时退回 MemberAccessors.Setter 的编译委托。可选 init 位，外部构造不受影响。</summary>
+    /// <summary>导航写口（把子实体缝回父实体这一格）。生成器写的是编译期 lambda 或生成的访问口；
+    /// 不可写的形状（只读、init 导航）留 null——消费侧 null 时退回 MemberAccessors.Setter 的编译委托；
+    /// 非公共 setter 由生成器用 [UnsafeAccessor] 或表达式委托写回，同样带这一格。可选 init 位，外部构造不受影响。</summary>
     public Action<object, object?>? NavigationWriter { get; init; }
 }
 
@@ -62,7 +63,8 @@ public sealed record CollectionEdgeContract(
     /// 可选 init 位，外部构造不受影响。生成判据与其余两把见 RelationshipFacts.CollectionSetter。</summary>
     public Action<object, object?>? CollectionSetter { get; init; }
 
-    /// <summary>集合导航的追加口（生成器写 lambda，其余形状 null）。IncludeMany 就地追加每行只调它。</summary>
+    /// <summary>集合导航的追加口（生成器写 lambda，其余形状 null）。IncludeMany 就地追加每行只调它。
+    /// 可追加声明类型直接强转后 Add；IReadOnlyList / IEnumerable 这类只读接口形态以 List&lt;TChild&gt; 为中转。</summary>
     public Action<object, object>? CollectionAdd { get; init; }
 
     /// <summary>集合导航的造表口（生成器写字面 new List&lt;TChild&gt;()，其余形状 null）。AOT 下表达式树侧的

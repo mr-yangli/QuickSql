@@ -9,10 +9,9 @@ namespace QuickSql.TestInfra;
 /// <c>Expression must be writeable</c> —— 症状不是"这一列读不出来"，而是整个列表接口 500。
 ///
 /// <para>判据是"有没有写口"：计算属性没有 setter，既落不回值也不是数据。
-/// <c>{ get; protected set; }</c>、<c>{ get; private set; }</c>、<c>{ get; init; }</c> 这三形有写口，
-/// 但它们今天不属于这颗靶子：物化器按列序直接读写属性，QuickSql 没有反射兜底，
-/// 所以带这几形的实体在编译期就被 QuickSql003 拒掉（断言口在 GeneratorDiagnosticTests），
-/// 根本进不了 Tests.Common 的编译。</para></summary>
+/// <c>{ get; protected set; }</c> 与 <c>{ get; private set; }</c> 自 12.0.0 起已由生成器支持（生成
+/// <c>[UnsafeAccessor]</c> 或表达式委托）；<c>{ get; init; }</c> 仍由 QuickSql003 编译期拒绝，
+/// 不属于这颗靶子。计算属性没有写口，始终跳过，不进任何契约。</para></summary>
 [Table("QuickSqlComputedMemberRow")]
 public class ComputedMemberRow
 {

@@ -64,9 +64,9 @@ ClickHouse 专属：`[ClickHouseSkipIndex(SkipIndexKind.MinMax, ...)]`，属性�
 | C# 可空性 | `string?` ⇒ 可空列；非空 ⇒ `NOT NULL`。可空上下文之外（`#nullable disable`、无元数据的外部程序集）按"未表态"处理，**不**强行当非空 |
 | 无长度字符串 | 用 provider 默认（SQL Server 落 `NVARCHAR(MAX)`）；配了 `DefaultStringLength` 时按它落宽度 |
 | 导航属性 | 不成列（引用类型 + 集合属性被识别为关系，见 §5） |
-| 只有 getter 的成员 | 不是列（判据是"有没有写口"）。**写口是谁的也算**：列要的是 `{ get; set; }`——`{ get; protected set; }` 与 `{ get; init; }` 是 QuickSql003 编译期拒绝（物化器按列序直写每一列），出路是放开成 public，或用 `[NotMapped]` 把那一格排除出列。受限写口只有**集合导航**那一族还收（缝合走启动期编译的委托，不占列位） |
-| 无参构造器 | **必须是 public 无参构造器**：生成器写的是字面 `new T()`，`protected X()` / `internal X()` 的实体由 QuickSql003 在编译期拒绝——`protected X()` 那批 ABP/DDD 实体今天的出路是把那颗构造器放开为 public（带参构造与工厂方法照留，一行不耽误）。带参构造器只有 record/构造器 DTO 投影走公共那一颗 |
-| C# `required` 成员 | 同样编译期拒绝（`new T()` 满足不了"构造时必须赋值"）。必填请用 DataAnnotations 的 `[Required]` 表达——它进校验尺子而不改构造形状；确实要锁构造的实体，可以给那颗 public 无参构造器挂 `[SetsRequiredMembers]`，那是生成器认的点名豁免 |
+| 只有 getter 的成员 | 不是列（判据是"有没有写口"）。**写口是谁的也算**：列要的是 public get + 可赋值 set；`set` 可以是 public、`internal`、`protected internal`、`protected`、`private protected` 或 `private`（ABP 一类实体写 `{ get; protected set; }` / `{ get; protected internal set; }` 照常映射；生成器对够不着的 setter 生成 `[UnsafeAccessor]`，声明在泛型基类上的走缓存表达式委托）。`{ get; init; }` 仍由 QuickSql003 编译期拒绝（物化器按列序构造后再赋值），出路是改成普通 set 或用 `[NotMapped]` 排除出列 |
+| 无参构造器 | **任意可见性的无参构造器都可以**（public / protected / internal / private protected / private，ABP 的 `protected X()` 照常映射）：够得着的直接 `new T()`，够不着的由生成器用 `[UnsafeAccessor(Constructor)]` 造实例，运行时类型就是实体本身。只有带参构造器、没有无参构造器时才报 QuickSql003（带参构造与工厂方法可以照留） |
+| C# `required` 成员 | 同样编译期拒绝（`new T()` 满足不了"构造时必须赋值"）。必填请用 DataAnnotations 的 `[Required]` 表达——它进校验尺子而不改构造形状；确实要锁构造的实体，可以给那颗无参构造器挂 `[SetsRequiredMembers]`，那是生成器认的点名豁免 |
 
 ### 2.1 字符串宽度的四态
 
@@ -163,7 +163,7 @@ public class Order
                   OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
 ```
 
-- 元数据只来自源生成器，没有反射兜底：未标 `[Table]` 的实体在被当实体用时抛 `NotSupportedException`；带 `[Table]` 却不满足生成条件（无公共无参构造器、读写口非 public 含 `init`、泛型、静态类等）的实体由诊断 `QuickSql003`（Error）在编译期拒绝。进程级 `GeneratedEntityRegistry` 由各产出程序集的模块初始化器自登记，默认入口不必手递 lookup；**有基类实体已支持**。
+- 元数据只来自源生成器，没有反射兜底：未标 `[Table]` 的实体在被当实体用时抛 `NotSupportedException`；带 `[Table]` 却不满足生成条件（没有无参构造器、属性是 `init`-only 或没有公共 get、泛型、静态类等）的实体由诊断 `QuickSql003`（Error）在编译期拒绝。无参构造器与非公共 setter（protected / internal / protected internal / private 等）已支持：非 public 构造器够不着的由生成代码发 `[UnsafeAccessor]`（同程序集的 internal / protected internal 直接 `new`），非泛型声明类型上的非公共 setter 由生成代码发 `[UnsafeAccessor]`（零反射），声明在泛型基类上的非公共 setter（如 `Entity<TKey>.Id { get; protected set; }`）走 `GeneratedSetterAccess` 的缓存表达式委托（JIT 编译为委托，Native AOT 下解释执行）。进程级 `GeneratedEntityRegistry` 由各产出程序集的模块初始化器自登记，默认入口不必手递 lookup；**有基类实体已支持**。
 - 编译期诊断：`QuickSql001` 同层元数据互斥；`QuickSql002` 索引引用了未映射属性；`QuickSql004` 导航外键指向未映射属性；`QuickSql005` ClickHouse 跳过索引声明不完整；`QuickSql006` 映射实体不能是抽象类；`QuickSql007` 默认值不是常量字面量档；`QuickSql003` 见上一条（Error）。`QuickSql008` 是唯一一颗 **Warning**：派生类继承了带 `[Table]` 的基类而自己没有——它不触发生成器，运行期第一次解析就被注册表拒，所以在这里点名；确定那颗派生不是实体就 `#pragma warning disable QuickSql008`。
 - 生成器可选构建属性 `QuickSqlXmlDocComments=true`：把 `/// <summary>` 变成列/表备注。
 

@@ -262,6 +262,7 @@ IN_TYPES_LIST=True  TYPES_COUNT=1  TRYGET_AFTER_TYPEOF=True  RUNMODULE_OK=True
 2. **§4 那三件回收**：`3210947`（IncludeMany 改取契约集合边，动的正是本轮重写过的 `QueryEngine.cs`）、
    `8a16b87`（多 ALC 边界实测）、`055f5cf` 与本线登记表的功能比对——比对结果只回头影响 §8.1 那条要不要改。
 3. **活库面（2026-12-16 补跑）**：已真跑 **四族**——SQLite 297/0/53、SQL Server 297/0/24、MySQL 297/0/38（259 格）、虚谷 297/0/65（232 格），四场 `Failed: 0`。**PostgreSQL 与 OceanBase 仍欠**：那一跑 292/297 是跳过，`database "quicksql_it" does not exist` 与 `Unable to connect to any of the specified MySQL hosts`——是环境没起，不是代码不过。补这两族只需要把实例与那颗库备好再跑同一场，不需要改册子。
-4. **发版（2026-12-17 更新）**：准备按 **12.0.0** 发版——`Directory.Build.props` 的 `<Version>` 已翻 12.0.0、
-   CHANGELOG 节名已改 `## 12.0.0 — 待发布`；上包那天把「待发布」换成日期。§16.17 若按 §8.5 撤，销账要连着
+4. **发版（2026-12-17 完成）**：**12.0.0 已推送 NuGet**——`Directory.Build.props` 的 `<Version>` 为 12.0.0，
+   CHANGELOG 节名已改 `## 12.0.0 — 2026-12-17`；本批 25 颗库包逐颗 `dotnet nuget push`，输出均为 `Created`。
+   推送前的读数：Release 0 错误、离线方言册 1792/0、SQLite 集成 297/0/53、Native AOT win-x64 真发布 14 项 PASS / failures=0。§16.17 若按 §8.5 撤，销账要连着
    §14 未完项表一起改——那是文档活，不挡定版，但挡"这一版有什么"这句话说得清。

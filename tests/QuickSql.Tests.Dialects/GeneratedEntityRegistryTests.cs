@@ -142,6 +142,32 @@ public sealed class GeneratedEntityRegistryTests
     }
 
     [Fact]
+    public void A_writable_readonly_list_collection_carries_generated_bindings()
+    {
+        // IReadOnlyList<T> 声明类型没有 Add、但能接住 List<T>：生成器以 List<T> 为中转补四把委托，
+        // 写口是 protected set 时走生成的访问口——不再落回只认 public setter 的 MemberAccessors 反射退路。
+        var contract = Registry().Contract<ReadOnlyListViewShop>();
+        var edge = contract.Collections.Single(c => c.MemberName == nameof(ReadOnlyListViewShop.Certs));
+
+        Assert.NotNull(edge.CollectionSetter);
+        Assert.NotNull(edge.CollectionAdd);
+        Assert.NotNull(edge.NewCollection);
+
+        var nav = MemberAccessors.BindCollection(contract, nameof(ReadOnlyListViewShop.Certs), typeof(ShopCert), "集合导航缺失");
+        var shop = new ReadOnlyListViewShop();
+        var cert = new ShopCert { Id = 1 };
+
+        nav.Attach(shop, cert);
+
+        Assert.NotNull(shop.Certs);
+        Assert.Same(cert, Assert.Single(shop.Certs!));
+
+        var replacement = new List<ShopCert> { cert, new() { Id = 2 } };
+        edge.CollectionSetter!(shop, replacement);
+        Assert.Same(replacement, edge.NavigationReader(shop));
+    }
+
+    [Fact]
     public void Generated_GetValue_boxes_each_column_as_its_declared_type()
     {
         // int + decimal 混合实体是陷阱形状：switch 表达式有自然公共类型 decimal（int→decimal 隐式），

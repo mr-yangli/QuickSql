@@ -170,14 +170,14 @@ public sealed record RelationshipFacts
     public Action<object, object?>? NavigationWriter { get; init; }
 
     /// <summary>集合导航的整只写回口（把一只新集合写回导航属性），只有集合那一档、且生成器判定为
-    /// 「公共非 init 写口 + 声明类型可追加（实现 ICollection&lt;TChild&gt;）」时才带。生成器写成
-    /// lambda（直接强转赋值），其余形状（protected set / 只读 / 数组 / 裸 IEnumerable）不带（null）——
+    /// 「非 init 写口 +（声明类型可追加 或 可接住 List&lt;TChild&gt; 的只读集合接口）」时才带。生成器写成
+    /// lambda（直接赋值或经生成的访问口），其余形状（只读 / init / 数组 / 自定义只读类）不带（null）——
     /// 消费侧 null 时退回 MemberAccessors.BindCollection 的启动期编译委托。与 NavigationWriter 同一颗纪律。</summary>
     public Action<object, object?>? CollectionSetter { get; init; }
 
     /// <summary>集合导航的追加口（往集合里追加一颗子实体），与 CollectionSetter 同一档带。
-    /// 生成器写成 lambda（把集合强转成声明类型再 Add），其余形状 null。IncludeMany 的缝合走就地追加，
-    /// 每行只调这把委托，不再 MakeGeneric/编译表达式树。</summary>
+    /// 生成器写成 lambda（可追加声明类型把集合强转成声明类型再 Add；只读接口形态以 List&lt;TChild&gt; 为中转），
+    /// 其余形状 null。IncludeMany 的缝合走就地追加，每行只调这把委托，不再 MakeGeneric/编译表达式树。</summary>
     public Action<object, object>? CollectionAdd { get; init; }
 
     /// <summary>集合导航的造表口（建一只空的 List&lt;TChild&gt;），与 CollectionSetter 同一档带。
