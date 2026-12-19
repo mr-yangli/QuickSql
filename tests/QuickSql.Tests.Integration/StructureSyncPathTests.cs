@@ -226,7 +226,7 @@ public sealed class StructureSyncPathTests
     /// <summary>只把 <see cref="ShapeProbe"/> 挂进册的一台 ORM。<b>不用 <see cref="Database.Orm"/></b>：
     /// 那一台的册里有夹具全部实体，<c>SyncStructure</c> 会把它们逐张比一遍——用例就成了替夹具查岗。
     /// <c>ForceSchemaSync</c> 开在这里的理由与 <c>DataSourcePathTests</c> 同一颗：这张表本册自造自管，环境名不归它管。</summary>
-    static QuickSqlOrm Probe(bool diffColumns = true, bool dropIndexes = false)
+    static QuickSqlOrm Probe(bool diffColumns = true, bool dropIndexes = false, bool dropColumns = false)
     {
         var orm = new QuickSqlOrm(new QuickSqlOrmOptions
         {
@@ -236,6 +236,7 @@ public sealed class StructureSyncPathTests
             ForceSchemaSync = true,
             SchemaSyncColumns = diffColumns,
             SchemaSyncDropIndexes = dropIndexes,
+            SchemaSyncDropColumns = dropColumns,
         });
 
         _ = orm.Schemas.Contract<ShapeProbe>();
@@ -542,5 +543,179 @@ public sealed class StructureSyncPathTests
         var third = Probe(dropIndexes: true).SyncStructure();
 
         Assert.True(third.IsEmpty, $"第三趟还在发：{string.Join(" ∶ ", third.DroppedIndexes.Concat(third.CreatedIndexes).Concat(third.AlteredColumns))}");
+    }
+
+    /// <summary>用户点名的那一条顺序：「如果有索引的话要先删索引，再删列」。靶子正是上一格那张摆着
+    /// <c>Legacy</c> 列与它上面额外索引的表：开 <c>SchemaSyncDropColumns</c> 而<em>不开</em>
+    /// <c>SchemaSyncDropIndexes</c>，依赖那条普通索引也必须先删，再删被它覆盖的列；两件事都落在
+    /// <see cref="SchemaSyncResult.DdlStatements"/> 里且顺序可读（<c>DROP INDEX</c> 在前、<c>DROP COLUMN</c> 在后），
+    /// 目录里两样都不在了，而那一行其余的数据还在，第二趟零动作。</summary>
+    [Fact]
+    public void An_extra_column_drops_its_index_first_even_with_only_the_column_switch_on()
+    {
+        SkipUnlessArrangedHere();
+
+        Database.Ready();
+
+        BuildOldShape(extraIndex: true);
+
+        const string ExtraIndex = "IX_QuickSqlShapeProbe_Legacy";
+
+        var result = Probe(dropColumns: true).SyncStructure();
+
+        // 依赖索引随删列这一档走：删索引那一颗开关没开也进 DroppedIndexes，先于列被删。
+        Assert.Equal(["QuickSqlShapeProbe." + ExtraIndex], result.DroppedIndexes);
+        Assert.Equal(["QuickSqlShapeProbe.Legacy"], result.DroppedColumns);
+        Assert.DoesNotContain(result.Refused, r => r.Contains("Legacy", StringComparison.Ordinal));
+        Assert.True(result.Executed);
+
+        // 发送顺序：DROP INDEX 在 DROP COLUMN 之前（不是只断言两句都发了）。
+        var statements = result.DdlStatements.ToList();
+        var dropIndexAt = statements.FindIndex(s => s.Contains("DROP INDEX", StringComparison.Ordinal));
+        var dropColumnAt = statements.FindIndex(s => s.Contains("DROP COLUMN", StringComparison.Ordinal));
+
+        Assert.True(dropIndexAt >= 0, $"没发 DROP INDEX：{string.Join(" ∶ ", statements)}");
+        Assert.True(dropColumnAt > dropIndexAt, $"DROP INDEX 不在 DROP COLUMN 之前（{dropIndexAt} vs {dropColumnAt}）：{string.Join(" ∶ ", statements)}");
+
+        // 裁判问目录：索引与列都不在了，表里那一行还在（删列只带走那一列）。
+        Assert.DoesNotContain(ExtraIndex, Database.IndexNames("dbo.QuickSqlShapeProbe"));
+        Assert.DoesNotContain("Legacy", Database.Columns("dbo.QuickSqlShapeProbe").Select(r => r["name"]));
+        Assert.Equal("1", Assert.Single(Database.Rows($"SELECT COUNT(*) FROM {Table}")).Values.Single());
+        Assert.Contains("IX_QuickSqlShapeProbe_Title", Database.IndexNames("dbo.QuickSqlShapeProbe"));
+
+        // ── 第二趟：同一颗开关下零动作 ────────────────────────────────
+        var second = Probe(dropColumns: true).SyncStructure();
+
+        Assert.True(second.IsEmpty, $"第二趟还在发：{string.Join(" ∶ ", second.DroppedColumns.Concat(second.DroppedIndexes).Concat(second.AddedColumns).Concat(second.AlteredColumns))}");
+        Assert.Empty(second.Refused);
+    }
+
+    /// <summary>被库里依赖对象引用的额外列：<c>SchemaSyncDropColumns</c> 开着也不删——
+    /// 这些对象不是 <c>DROP INDEX</c> 删得掉的普通索引（或读侧刻意没当普通索引交回），
+    /// 删列前要先人工拆掉。三家各摆本家真正会挡 <c>DROP COLUMN</c> 的依赖并问目录：
+    /// SQL Server 默认约束 + 外键，MySQL 函数索引 + CHECK 约束，PG 表达式索引 + CHECK 约束 + 视图。
+    /// 计划层的 <c>Refused</c> 必须点名到具体对象，且那一列仍在目录里。</summary>
+    [Fact]
+    public void An_extra_column_with_a_database_dependency_is_refused_even_when_column_drop_is_on()
+    {
+        SkipUnlessArrangedHere();
+        Assert.SkipWhen(Database.Family == Database.Target.OceanBase,
+            "OceanBase 的 MySQL 兼容目录未必有本用例摆的这几类依赖对象");
+
+        Database.Ready();
+
+        if (Database.Family == Database.Target.PostgreSql)
+            Database.Execute("DROP VIEW IF EXISTS \"public\".\"v_QuickSqlShapeProbe_Legacy\"");
+
+        BuildOldShape();
+
+        string[] expected;
+
+        if (Database.Family == Database.Target.PostgreSql)
+        {
+            Database.Execute($"""CREATE INDEX "IX_QuickSqlShapeProbe_Func" ON {Table} ((lower("Legacy")))""");
+            Database.Execute($"""ALTER TABLE {Table} ADD CONSTRAINT "CK_QuickSqlShapeProbe_Legacy" CHECK (length("Legacy") < 100)""");
+            Database.Execute($"""CREATE VIEW "public"."v_QuickSqlShapeProbe_Legacy" AS SELECT "Legacy" FROM {Table}""");
+
+            expected = ["IX_QuickSqlShapeProbe_Func", "CK_QuickSqlShapeProbe_Legacy", "v_QuickSqlShapeProbe_Legacy"];
+        }
+        else if (Database.MySqlFamily)
+        {
+            Database.Execute($"CREATE INDEX `IX_QuickSqlShapeProbe_Func` ON {Table} ((LENGTH(`Legacy`)))");
+            Database.Execute($"ALTER TABLE {Table} ADD CONSTRAINT `CK_QuickSqlShapeProbe_Legacy` CHECK (CHAR_LENGTH(`Legacy`) < 100)");
+
+            expected = ["IX_QuickSqlShapeProbe_Func", "CK_QuickSqlShapeProbe_Legacy"];
+        }
+        else
+        {
+            Database.Execute("IF OBJECT_ID(N'[dbo].[QuickSqlShapeProbeRef]', N'U') IS NOT NULL DROP TABLE [dbo].[QuickSqlShapeProbeRef]");
+            Database.Execute("CREATE TABLE [dbo].[QuickSqlShapeProbeRef] ([Legacy] nvarchar(10) NOT NULL PRIMARY KEY)");
+            Database.Execute("INSERT INTO [dbo].[QuickSqlShapeProbeRef] ([Legacy]) VALUES (N'留着')");
+            Database.Execute($"ALTER TABLE {Table} ADD CONSTRAINT [DF_QuickSqlShapeProbe_Legacy] DEFAULT (N'x') FOR [Legacy]");
+            Database.Execute($"ALTER TABLE {Table} ADD CONSTRAINT [FK_QuickSqlShapeProbe_Legacy] FOREIGN KEY ([Legacy]) REFERENCES [dbo].[QuickSqlShapeProbeRef] ([Legacy])");
+
+            expected = ["DF_QuickSqlShapeProbe_Legacy", "FK_QuickSqlShapeProbe_Legacy"];
+        }
+
+        var result = Probe(dropColumns: true).SyncStructure();
+
+        Assert.Empty(result.DroppedColumns);
+        Assert.Contains(result.Refused, r => r.Contains("Legacy", StringComparison.Ordinal)
+            && expected.All(name => r.Contains(name, StringComparison.Ordinal)));
+        Assert.Contains("Legacy", Database.Columns("dbo.QuickSqlShapeProbe").Select(r => r["name"]));
+
+        // 依赖物还在，但上一趟其余该同步的仍同步了（拒的是这一列，不是整张表）——这一列与它的值留在原地。
+        Assert.Equal("留着", SurvivingRow()["Legacy"]);
+
+        // PG 的视图挂在表上会挡住别的用例 DROP TABLE；本用例自己摆的自己收。
+        if (Database.Family == Database.Target.PostgreSql)
+            Database.Execute("DROP VIEW IF EXISTS \"public\".\"v_QuickSqlShapeProbe_Legacy\"");
+    }
+
+    /// <summary>发射侧写不出 <c>DROP COLUMN</c> 时<b>不能先删掉覆盖它的索引</b>：那会留下
+    /// "索引没了、列还在"的半套状态。计划层在排删列前先问发射能力，这一列只进"判不了"，
+    /// 覆盖它的普通索引也留在库里（不进 DroppedIndexes）。</summary>
+    [Fact]
+    public void A_provider_without_drop_column_emitter_never_drops_the_covering_index_first()
+    {
+        SkipUnlessArrangedHere();
+
+        Database.Ready();
+
+        BuildOldShape(extraIndex: true);
+
+        const string ExtraIndex = "IX_QuickSqlShapeProbe_Legacy";
+
+        var orm = new QuickSqlOrm(new QuickSqlOrmOptions
+        {
+            Provider = new DropEmitterProvider(Database.Provider, canDropColumn: false, canDropIndex: true),
+            ConnectionString = Database.ConnectionString,
+            SchemaSync = SchemaSyncPolicy.Execute,
+            ForceSchemaSync = true,
+            SchemaSyncDropColumns = true,
+        });
+
+        _ = orm.Schemas.Contract<ShapeProbe>();
+
+        var result = orm.SyncStructure();
+
+        Assert.Empty(result.DroppedColumns);
+        Assert.Empty(result.DroppedIndexes);
+        Assert.Contains(result.NotJudged, n => n.Contains("Legacy", StringComparison.Ordinal) && n.Contains("写不出删列", StringComparison.Ordinal));
+        Assert.Contains(ExtraIndex, Database.IndexNames("dbo.QuickSqlShapeProbe"));
+        Assert.Contains("Legacy", Database.Columns("dbo.QuickSqlShapeProbe").Select(r => r["name"]));
+    }
+
+    /// <summary>反向：能写 <c>DROP COLUMN</c> 而写不出 <c>DROP INDEX</c> 时不能跳过删索引直接删列
+    /// （在 SQL Server / PG 一类库上会撞库）；这一列同样进"判不了"，索引与列都留在库里。</summary>
+    [Fact]
+    public void A_provider_without_drop_index_emitter_never_drops_the_column_without_its_index()
+    {
+        SkipUnlessArrangedHere();
+
+        Database.Ready();
+
+        BuildOldShape(extraIndex: true);
+
+        const string ExtraIndex = "IX_QuickSqlShapeProbe_Legacy";
+
+        var orm = new QuickSqlOrm(new QuickSqlOrmOptions
+        {
+            Provider = new DropEmitterProvider(Database.Provider, canDropColumn: true, canDropIndex: false),
+            ConnectionString = Database.ConnectionString,
+            SchemaSync = SchemaSyncPolicy.Execute,
+            ForceSchemaSync = true,
+            SchemaSyncDropColumns = true,
+        });
+
+        _ = orm.Schemas.Contract<ShapeProbe>();
+
+        var result = orm.SyncStructure();
+
+        Assert.Empty(result.DroppedColumns);
+        Assert.Empty(result.DroppedIndexes);
+        Assert.Contains(result.NotJudged, n => n.Contains("Legacy", StringComparison.Ordinal) && n.Contains("写不出删索引", StringComparison.Ordinal));
+        Assert.Contains(ExtraIndex, Database.IndexNames("dbo.QuickSqlShapeProbe"));
+        Assert.Contains("Legacy", Database.Columns("dbo.QuickSqlShapeProbe").Select(r => r["name"]));
     }
 }

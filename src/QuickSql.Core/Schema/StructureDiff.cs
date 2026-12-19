@@ -8,8 +8,9 @@ namespace QuickSql.Core.Schema;
 /// ISchemaReader.ColumnShapeMatches，因为那一问只有本家答得起。把它与执行分开是因为这一格必须能被离线穷举：
 /// 真库上"改一颗标度"只发生一次，而"库里多一列、主键少一列、同名索引换了两列"在测试库里可以随手摆出来；
 /// 幂等裁判（第二趟零动作）量的也是这一格的归一，不是 DDL 文本。拒则在计划里就落地、不留给执行层判断
-/// （不删列、不改主键与自增那一族；删索引要调用方显式开 dropIndexes），执行层拿到的清单因此不含任何
-/// 会丢数据的那一句，Refused 是给人点名的那几格。</summary>
+/// （不改主键与自增那一族；删列与删索引各有自己的显式开关——dropColumns / dropIndexes，默认都关；
+/// 开了删列后覆盖那一列的普通索引会先进 DropIndexes 再进 DropColumns），执行层拿到的清单因此不含任何
+/// 未经显式放行、会丢数据的那一句，Refused 是给人点名的那几格。</summary>
 public sealed record StructurePlan(TableInfo Table)
 {
     /// <summary>库里没有、这一趟要 ADD 的列，顺序 = 契约列序。</summary>
@@ -45,6 +46,11 @@ public sealed record StructurePlan(TableInfo Table)
     /// 全部查询"。唯一约束不进这一格（DROP INDEX 删不动它），它进 Refused。</summary>
     public IReadOnlyList<SchemaIndex> DropIndexes { get; init; } = [];
 
+    /// <summary>库里多出一列时，要不要 DROP 掉它（按名字删、删的是库里读回来的那一列）。只在调用方
+    /// 显式开了 SchemaSyncDropColumns 那一档时才可能非空：默认关，关掉时多出的列只进"要人工"清单并指名
+    /// 出路。删列会把那一列的数据一起带走，与删索引同一类必须显式放行的动作。</summary>
+    public IReadOnlyList<SchemaColumn> DropColumns { get; init; } = [];
+
     /// <summary>这一家读不出所以这一趟判不了的那些档，按档汇成一行一行。它与 Refused 是两件事：
     /// 拒是"读得出、判得出、而这一趟故意不做"，判不了是"连判据都没有"；并成一格会让"换一家库"
     /// 与"被规则挡住了"在报告里长同一个样。</summary>
@@ -56,7 +62,8 @@ public sealed record StructurePlan(TableInfo Table)
     /// <summary>这张表这一趟一个字节都不发。注意 NotJudged 与 Refused 不算动作：它们是给人看的两串名字，不发 SQL。</summary>
     public bool IsEmpty
         => AddColumns.Count == 0 && AlterColumns.Count == 0 && ColumnComments.Count == 0
-           && !EmitTableComment && CreateIndexes.Count == 0 && DropIndexes.Count == 0;
+           && !EmitTableComment && CreateIndexes.Count == 0 && DropIndexes.Count == 0
+           && DropColumns.Count == 0;
 }
 
 /// <summary>契约 ↔ 库里读数 的比对（列级 diff 那一把尺）。比的是归一后的结构事实、不是类型文本：
@@ -70,13 +77,25 @@ public static class StructureDiff
 {
     /// <summary>比对并产出计划。dropIndexes 默认 false：库里多出的索引要不要 DROP 由调用方显式开
     /// （SchemaSyncDropIndexes），关掉时那条只进"要人工"清单——它不是"更严格的 diff"，是风险档不同：
-    /// 补一列不丢数据，删一条索引会当场拖慢正在跑的查询。</summary>
+    /// 补一列不丢数据，删一条索引会当场拖慢正在跑的查询。
+    /// <para>dropColumns 同样默认 false：库里多出的列要不要 DROP 由调用方显式开（SchemaSyncDropColumns），
+    /// 关掉时那一列只进"要人工"清单并给出路。开了之后，被普通索引覆盖的额外列会连同那条索引一起删：
+    /// 索引排在列之前（索引还在时 DROP COLUMN 会撞库），即使 dropIndexes 是 false 也由删列这一档带掉——
+    /// 它是删列的依赖物而不是"顺手多删一条索引"。被唯一约束引用的列仍拒：DROP INDEX 删不动约束，
+    /// 要拆约束得走 ALTER TABLE … DROP CONSTRAINT（要人工）；读不回索引清单的家也不删列，不把"读不出"
+    /// 当成"这一列上没有索引"。
+    /// <para>canDropColumn / canDropIndex 是发射侧的能力探针（SchemaSyncer 传 provider 的 TryEmit*）；
+    /// 不给时按"都写得出"处理（离线判据用）。写不出删列那一句时这一列进"判不了"而不是删除清单；
+    /// 写不出删索引那一句时覆盖在它上面的索引排不走，这一列也不删——不生成半套计划。</para></summary>
     public static StructurePlan Build(
         EntityContract contract,
         SchemaTable actual,
         ISchemaReader reader,
         IdentifierPolicy identifiers,
-        bool dropIndexes = false)
+        bool dropIndexes = false,
+        bool dropColumns = false,
+        Func<SchemaColumn, bool>? canDropColumn = null,
+        Func<SchemaIndex, bool>? canDropIndex = null)
     {
         var names = new Names(identifiers);
         var notJudged = new List<string>();
@@ -87,6 +106,8 @@ public static class StructureDiff
         var comments = new List<ColumnContract>();
         var indexes = new List<IndexContract>();
         var drops = new List<SchemaIndex>();
+        var columnDrops = new List<SchemaColumn>();
+        var droppedColumnKeys = new HashSet<string>(names.Comparer);
         var shapeBlind = new List<string>();
         var commentBlind = new List<string>();
 
@@ -152,8 +173,78 @@ public static class StructureDiff
         }
 
         foreach (var stored in actual.Columns)
-            if (!declaredNames.Contains(names.Key(stored.Name)))
-                refused.Add($"库里多出一列 {stored.Name}（{stored.StoreType}）：结构同步不删列，删列会带走那一列的数据（要人工）");
+        {
+            if (declaredNames.Contains(names.Key(stored.Name)))
+                continue;
+
+            if (!dropColumns)
+            {
+                refused.Add($"库里多出一列 {stored.Name}（{stored.StoreType}）：结构同步不删列，删列会带走那一列的数据（要人工。出路：开 SchemaSyncDropColumns）");
+                continue;
+            }
+
+            // 删列不是独立一颗动作：主键列要走重建约束那一档，唯一约束要 ALTER TABLE … DROP CONSTRAINT，
+            // 两者都不是一条 DROP COLUMN 发得掉的；计划层先拒，别让整趟在执行层撞出半套状态。
+            // IsPrimaryKey 的 null 是"读不出"，与 true 一样不能放行——不能把读不出当成"不是主键"。
+            if (stored.IsPrimaryKey != false)
+            {
+                refused.Add(stored.IsPrimaryKey == true
+                    ? $"库里多出一列 {stored.Name}（{stored.StoreType}）：它是主键的一员，删列要先拆主键约束（要人工）"
+                    : $"库里多出一列 {stored.Name}（{stored.StoreType}）：它是不是主键读不出来，删列前判不了要不要拆主键约束，这一趟不删（要人工）");
+                continue;
+            }
+
+            if (actual.Indexes is null)
+            {
+                refused.Add($"库里多出一列 {stored.Name}（{stored.StoreType}）：这一家读不回索引清单，删列前判不了要不要先删索引，这一趟不删（要人工）");
+                continue;
+            }
+
+            var blockingConstraints = actual.Indexes
+                .Where(index => index.IsConstraint && References(index, stored.Name, names))
+                .Select(static index => index.Name)
+                .ToList();
+
+            if (blockingConstraints.Count > 0)
+            {
+                refused.Add($"库里多出一列 {stored.Name}（{stored.StoreType}）：它被约束 {string.Join(", ", blockingConstraints)} 引用，" +
+                            "删列要先拆约束（要人工）");
+                continue;
+            }
+
+            var blockers = actual.ColumnDropBlockers?
+                .Where(blocker => names.Comparer.Equals(names.Key(blocker.ColumnName), names.Key(stored.Name)))
+                .ToList() ?? [];
+
+            if (blockers.Count > 0)
+            {
+                refused.Add($"库里多出一列 {stored.Name}（{stored.StoreType}）：它被库里的依赖对象 {string.Join(", ", blockers.Select(Describe))} 引用，" +
+                            "删列要先拆掉它们（要人工）");
+                continue;
+            }
+
+            var coveringIndexes = actual.Indexes
+                .Where(index => !index.IsConstraint && References(index, stored.Name, names))
+                .ToList();
+
+            // 发射侧写不出删索引/删列那一句时不能生成半套计划：删索引成功而删列失败会留下
+            // "索引先没了、列还在"的中间状态；删索引失败而删列继续发会在 SQL Server 一类库上撞库。
+            if (canDropIndex is not null && coveringIndexes.Any(index => !canDropIndex(index)))
+            {
+                notJudged.Add($"库里多出一列 {stored.Name}（{stored.StoreType}）：它上面有索引，而这一家写不出删索引那一句，" +
+                              "删列前删不掉依赖索引，这一列留在库里");
+                continue;
+            }
+
+            if (canDropColumn is not null && !canDropColumn(stored))
+            {
+                notJudged.Add($"库里多出一列 {stored.Name}（{stored.StoreType}）：这一家写不出删列那一句，那一列留在库里");
+                continue;
+            }
+
+            columnDrops.Add(stored);
+            droppedColumnKeys.Add(names.Key(stored.Name));
+        }
 
         var tableComment = false;
 
@@ -165,7 +256,7 @@ public static class StructureDiff
                 tableComment = !string.Equals(declared, actual.Comment, StringComparison.Ordinal);
         }
 
-        CompareIndexes(contract, actual, names, dropIndexes, indexes, drops, refused, notJudged);
+        CompareIndexes(contract, actual, names, dropIndexes, droppedColumnKeys, indexes, drops, refused, notJudged);
 
         if (shapeBlind.Count > 0)
             notJudged.Add($"列形状这一档本家判不了，共 {shapeBlind.Count} 列：{string.Join(", ", shapeBlind)}");
@@ -182,6 +273,7 @@ public static class StructureDiff
             EmitTableComment = tableComment,
             CreateIndexes = [.. indexes],
             DropIndexes = [.. drops],
+            DropColumns = [.. columnDrops],
             NotJudged = [.. notJudged],
             Refused = [.. refused],
         };
@@ -261,6 +353,7 @@ public static class StructureDiff
         SchemaTable actual,
         Names names,
         bool dropIndexes,
+        HashSet<string> droppedColumnKeys,
         List<IndexContract> indexes,
         List<SchemaIndex> drops,
         List<string> refused,
@@ -306,11 +399,18 @@ public static class StructureDiff
 
             if (readByName.TryGetValue(wanted.Name, out var clash))
             {
-                // 撞名的那一条在这里已经点过名，不能再算一次"库里多出一条索引"：同一件事报两遍，
-                // 看报告的人会以为要人工处理两格，而库里只有那一颗同名索引。
-                matched.Add(names.Key(clash.Name));
-                refused.Add($"索引 {wanted.Name} 在库里已经指向别的列序列：既不改它也不建撞名的那一条（要人工）");
-                continue;
+                // 撞名的那一条若正好覆盖这一趟要删的列，它本轮必然被删（删列的依赖物），不再是
+                // "留着挡路的同名索引"：不记 matched、不写撞名拒条，让它落进下面的额外索引循环进
+                // DropIndexes，契约索引则照常进 CreateIndexes（DROP INDEX → DROP COLUMN → CREATE INDEX）。
+                // 不这么做，那一条会被 matched 跳过：SQL Server 上 DROP COLUMN 撞上还在的索引直接失败。
+                if (!References(clash, droppedColumnKeys, names))
+                {
+                    // 撞名的那一条在这里已经点过名，不能再算一次"库里多出一条索引"：同一件事报两遍，
+                    // 看报告的人会以为要人工处理两格，而库里只有那一颗同名索引。
+                    matched.Add(names.Key(clash.Name));
+                    refused.Add($"索引 {wanted.Name} 在库里已经指向别的列序列：既不改它也不建撞名的那一条（要人工）");
+                    continue;
+                }
             }
 
             indexes.Add(wanted);
@@ -328,12 +428,31 @@ public static class StructureDiff
                 continue;
             }
 
-            if (dropIndexes)
+            // 被删列覆盖的普通索引是删列的依赖物：DROP COLUMN 前它必须先走，所以即使删索引那一颗开关
+            // 没开也由删列这一档带掉（同一条库上那条索引不可能在列消失后继续存在）。它不再重复进"要人工"：
+            // 同一件事报两遍会让"这一趟到底删不删"在报告里读不出来。唯一约束在上一支已挡住列，走不到这里。
+            if (dropIndexes || References(index, droppedColumnKeys, names))
                 drops.Add(index);
             else
                 refused.Add($"库里多出一条索引 {index.Name}（{string.Join(",", index.Columns)}）：结构同步不 DROP 索引，" +
                             "那会拖慢正在跑的查询（要人工。出路：开 SchemaSyncDropIndexes）");
         }
+    }
+
+    /// <summary>依赖对象的报告字形：有类别就带上，没有就只报名字。</summary>
+    static string Describe(SchemaColumnBlocker blocker)
+        => string.IsNullOrEmpty(blocker.Kind) ? blocker.Name : $"{blocker.Name}（{blocker.Kind}）";
+
+    /// <summary>索引是否引用被删的那一列（按本家名字配法折过：大小写不敏感的家把两侧折成同一键）。</summary>
+    static bool References(SchemaIndex index, HashSet<string> columnKeys, Names names)
+        => columnKeys.Count > 0 && index.Columns.Any(column => columnKeys.Contains(names.Key(column)));
+
+    /// <summary>单个索引是否引用某一列（列名同样走本家名字比较器）。</summary>
+    static bool References(SchemaIndex index, string columnName, Names names)
+    {
+        var key = names.Key(columnName);
+
+        return index.Columns.Any(column => string.Equals(names.Key(column), key, StringComparison.Ordinal));
     }
 
     /// <summary>索引匹配键：列序列 + 唯一性。唯一性进键——同列序的唯一/非唯一两条索引不是同一个约束形状。</summary>

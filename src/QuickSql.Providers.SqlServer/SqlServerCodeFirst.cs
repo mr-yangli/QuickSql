@@ -175,6 +175,18 @@ public sealed class SqlServerCodeFirst(SqlServerTypes types) : ICodeFirstDialect
         return true;
     }
 
+    /// <summary>删库里读回来的那一列。T-SQL 的 DROP COLUMN 前必须先删掉引用它的索引（库会正面拒），
+    /// 那几条索引已由计划层排进 DropIndexes 先发；唯一约束与主键引用的列在计划层就拒了，走不到这里。
+    /// 不加 IF EXISTS：列名读自目录，发这一句时那一列还在；包一层只会把"名字读错了"按下去。</summary>
+    public bool TryEmitDropColumn(SqlWriter writer, TableInfo table, SchemaColumn column)
+    {
+        writer.Append("ALTER TABLE ");
+        EmitTable(writer, table);
+        writer.Append(" DROP COLUMN ").Append(Identifiers.Quote(column.Name));
+
+        return true;
+    }
+
     string Definition(ColumnContract column)
     {
         var writer = new SqlWriter(new(), '@');

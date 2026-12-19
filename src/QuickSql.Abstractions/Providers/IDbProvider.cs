@@ -153,6 +153,14 @@ public interface ICodeFirstDialect
     /// 读不回来的那一家里"库里多出一条"根本判不出来，而按"契约里没有"去删就是把读不出读成"没有"、
     /// 删掉全部索引。那条形状由 SchemaTable.Indexes 的 null 挡在计划层，不靠这里。</summary>
     bool TryEmitDropIndex(SqlWriter writer, TableInfo table, SchemaIndex index) => false;
+
+    /// <summary>删掉库里读回来的那一列。默认 false = 这一家不接（同一手法）。Core 只在调用方显式开了
+    /// 删列那一档（SchemaSyncDropColumns）时才问这一颗：默认形态下结构同步永不 DROP COLUMN——删列会把那一列的
+    /// 数据一起带走，比补列不可逆得多。接了这一颗的家同时欠着"读得回索引清单"与"删得掉索引"两份义务：
+    /// 这一列若被库里多出的普通索引覆盖，计划层会把那条索引排进 DropIndexes 并先发 DROP INDEX、再发这一句；
+    /// 读不回索引清单的家（Indexes 为 null）在计划层就拒删列，不把"读不出"当成"没有索引"。唯一约束仍留
+    /// "要人工"：DROP INDEX 删不动约束，删列要先拆约束。</summary>
+    bool TryEmitDropColumn(SqlWriter writer, TableInfo table, SchemaColumn column) => false;
 }
 
 /// <summary>系统表读结构（各家差异最大的部分）。</summary>
@@ -224,7 +232,18 @@ public sealed record SchemaTable(TableInfo Table, IReadOnlyList<SchemaColumn> Co
     /// <summary>这张表上现有的索引（含唯一性）。null = 读不出，补建索引那一档在这一家判不了；
     /// 空清单 = 读得出而这张表确实一个索引都没有。主键不在这一格里（它不是"补建"的对象）。</summary>
     public IReadOnlyList<SchemaIndex>? Indexes { get; init; }
+
+    /// <summary>每列上除普通索引/唯一约束/主键/外键支撑索引之外、会挡住 DROP COLUMN 的依赖对象
+    /// （外键、检查/默认约束、计算列、表达式/部分索引、统计信息等）。读侧能读就给清单（没有给空清单），
+    /// 不要把它们塞进 <see cref="Indexes"/>：那些对象不是普通索引，DROP INDEX 删不动或不是同一种形状。
+    /// null = 这一家没读这一格（与空清单同形，旧 reader 不报）。</summary>
+    public IReadOnlyList<SchemaColumnBlocker>? ColumnDropBlockers { get; init; }
 }
+
+/// <summary>挡在 DROP COLUMN 前的一颗依赖对象：它引用 <paramref name="ColumnName"/> 那一列，
+/// 删列前要先拆掉它（要人工；DROP INDEX 未必删得动，或者它是外键/约束/计算列）。
+/// <paramref name="Kind"/> 是给人看的类别（外键、检查约束、表达式索引…），不进任何判断。</summary>
+public sealed record SchemaColumnBlocker(string ColumnName, string Name, string Kind);
 
 /// <summary>库里读回的一个非主键索引。列的顺序是内容的一部分：(a,b) 与 (b,a)
 /// 是两个索引，名字一样也不能当成同一个。Name 是索引名（库里那一颗，不是契约里那颗）。</summary>

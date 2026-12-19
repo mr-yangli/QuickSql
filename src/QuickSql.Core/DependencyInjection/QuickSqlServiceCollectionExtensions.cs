@@ -51,6 +51,11 @@ public sealed class QuickSqlOrmBuilder
     /// 补一列不丢数据，删一条正在被用的索引会当场拖慢查询。唯一约束即便开了也不碰。</summary>
     public bool SchemaSyncDropIndexes { get; set; }
 
+    /// <summary>库里多出来的那一列要不要 DROP。默认 false（opt-in）——删列会把那一列的数据一起带走，
+    /// 与删索引同属必须显式放行的动作。开了之后被普通索引覆盖的额外列会先删索引再删列；
+    /// 唯一约束/主键/外键/检查与默认约束/计算或生成列/表达式索引等依赖对象引用的列仍要人工先拆。</summary>
+    public bool SchemaSyncDropColumns { get; set; }
+
     /// <summary>每只 Scoped 实例建好之后要跑的装配（按请求装的过滤器、审计与日志钩子、行为注册）。
     /// 为什么要有这一颗：Filters、Aop 与 Behaviors 三处都是每实例一份，而"当前登录者是哪一家企业"
     /// "这一条语句的审计值从哪个用户来"恰恰是按请求的事实，只能在实例建好之后装——在那之前没有实例可装，
@@ -73,6 +78,7 @@ public sealed class QuickSqlOrmBuilder
         ForceSchemaSync = ForceSchemaSync,
         SchemaSyncColumns = SchemaSyncColumns,
         SchemaSyncDropIndexes = SchemaSyncDropIndexes,
+        SchemaSyncDropColumns = SchemaSyncDropColumns,
     };
 }
 

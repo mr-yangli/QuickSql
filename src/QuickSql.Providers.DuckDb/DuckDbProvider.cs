@@ -39,6 +39,10 @@ public sealed class DuckDbProvider : PostgreSqlProviderBase
     /// 参数 types 是血统传上来的那份 PostgreSqlTypes，本家不接它——DDL 与类型表是同命的，换 DDL 就换同一份类型表。</summary>
     protected override ICodeFirstDialect CreateCodeFirst(PostgreSqlTypes types) => new DuckDbCodeFirst(DuckDbTypes.Instance);
 
+    /// <summary>血统那道缝的又一格：读侧换 DuckDbSchemaReader——本家只覆写删列依赖那一格（不查
+    /// PG 血统的 <c>pg_constraint</c>/<c>pg_depend</c>，理由见那一类注释）。</summary>
+    protected override ISchemaReader CreateSchemaReader() => new DuckDbSchemaReader();
+
     /// <summary>血统那道缝的第三格：方言是 DuckDbDialect——文本层与血统的差额只有 GetStoreType
     /// 那一颗读的表；血统的方言类本来 public 可继承（不是 sealed），本家的子类只覆写真正分岔的那一档。</summary>
     protected override PostgreSqlDialect CreateDialect(

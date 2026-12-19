@@ -15,9 +15,9 @@
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="QuickSql.Core" Version="12.0.0" />
-  <PackageReference Include="QuickSql.Providers.SqlServer" Version="12.0.0" />
-  <PackageReference Include="QuickSql.Generators" Version="12.0.0" />
+  <PackageReference Include="QuickSql.Core" Version="12.1.0" />
+  <PackageReference Include="QuickSql.Providers.SqlServer" Version="12.1.0" />
+  <PackageReference Include="QuickSql.Generators" Version="12.1.0" />
   <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.1" />
 </ItemGroup>
 ```
@@ -33,7 +33,7 @@ dotnet add package Microsoft.Data.SqlClient
 
 版本说明：
 
-- 版本跟 .NET 主版本走（.NET 11 → 11.x），发的是稳定档；11.0.0 起单目标 `net11.0`（`net10.0` 资产下线，见 CHANGELOG 破坏性条目）。安装时以 [nuget.org](https://www.nuget.org/packages/QuickSql.Core) 上实际可得的最新一颗为准（写作时点为 `12.0.0`，本仓源码版本见 [Directory.Build.props](../../Directory.Build.props)，各版本改了什么见 [CHANGELOG.md](../../CHANGELOG.md)）。
+- 版本跟 .NET 主版本走（.NET 11 → 11.x），发的是稳定档；11.0.0 起单目标 `net11.0`（`net10.0` 资产下线，见 CHANGELOG 破坏性条目）。安装时以 [nuget.org](https://www.nuget.org/packages/QuickSql.Core) 上实际可得的最新一颗为准（写作时点为 `12.1.0`，本仓源码版本见 [Directory.Build.props](../../Directory.Build.props)，各版本改了什么见 [CHANGELOG.md](../../CHANGELOG.md)）。
 - 刚推送的新版本装不到时，先清本机 NuGet HTTP 缓存：`dotnet nuget locals http-cache --clear`；或直接把版本号写死。
 - `QuickSql.Providers.PostgreSqlBase` / `OracleBase` / `MySqlBase` 三颗是血统基类包，由叶子包传递引入，**应用侧不直接装**。
 
@@ -154,6 +154,7 @@ QuickSql 包**不引用任何 ADO.NET 驱动**，驱动由应用侧提供，解�
 | `ForceSchemaSync` | `false` | 非 Development 环境放行 DDL 的额外开关 |
 | `SchemaSyncColumns` | `true` | 已有表要不要逐列比形状（补列/改列/备注/索引） |
 | `SchemaSyncDropIndexes` | `false` | 库里多出的索引要不要 DROP（删索引有拖慢查询风险，显式开） |
+| `SchemaSyncDropColumns` | `false` | 库里多出的列要不要 DROP（删列带走数据，显式开；覆盖它的普通索引先删，唯一约束/主键/外键/约束与生成列等依赖对象引用、读不回索引清单时不删） |
 
 原 `Model` 选项已移除：Fluent 配置 API 整条线删除，映射请用 `[Table]` / `[Column]` / `[QuickColumn]` 等注解（见 [02 篇](02-entity-mapping.md)）。
 

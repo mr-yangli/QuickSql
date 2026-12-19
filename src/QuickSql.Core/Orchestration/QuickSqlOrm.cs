@@ -66,14 +66,23 @@ public sealed class QuickSqlOrmOptions
     public bool ForceSchemaSync { get; init; } = false;
 
     /// <summary>列级同步那一档：库里已经在的表，要不要逐列比形状、补备注、补索引。默认开；
-    /// 关掉退到只有"缺表就建"的那一档。它是 opt-out 而不是 opt-in，因为会丢数据的那两档（删列、改主键与自增）
-    /// 不在这一格里——它们在计划层就拒了，任何一颗开关都放行不了。删索引不在这一颗下面，另开 SchemaSyncDropIndexes。</summary>
+    /// 关掉退到只有"缺表就建"的那一档。它是 opt-out：会丢数据的删列与删索引不在这一格下面，
+    /// 各要自己的显式开关（SchemaSyncDropColumns / SchemaSyncDropIndexes，默认都关）；
+    /// 改主键与自增仍然在计划层就拒，任何开关都放行不了。</summary>
     public bool SchemaSyncColumns { get; init; } = true;
 
     /// <summary>删索引那一档：库里有一条契约上没有的索引时，要不要 DROP 掉它。默认关——关掉时那一条只进
     /// 同步结果的"要人工"清单并指名。开与关的分别只在库里多出来的那一条上；唯一约束即便开了也不删：
     /// DROP INDEX 删不动约束，发出去只会以报错收尾。</summary>
     public bool SchemaSyncDropIndexes { get; init; }
+
+    /// <summary>删列那一档：库里有一列契约上没有时，要不要 DROP 掉它。默认关——删列会把那一列的数据一起带走，
+    /// 是不可逆的一档，只能由调用方显式放行；关掉时那一列进"要人工"清单并指名这一颗出路。开了之后，
+    /// 被库里多出的普通索引覆盖的额外列会先把那条索引排进计划（DROP INDEX 在 DROP COLUMN 之前发），
+    /// 即使 SchemaSyncDropIndexes 没开也由删列这一档带掉那条依赖索引；被唯一约束/主键引用的列、
+    /// 被外键/检查与默认约束/计算或生成列/表达式或部分索引/架构绑定视图等依赖对象引用的列仍进"要人工"
+    /// （删列要先拆约束与依赖对象），这一家读不回索引清单时也不删列（不把"读不出"当"没有索引"）。</summary>
+    public bool SchemaSyncDropColumns { get; init; }
 }
 
 /// <summary>一座具名集群：一个名字、一颗主库、若干从库。直给的记录形状——加一座库就是往
@@ -531,7 +540,9 @@ public sealed class QuickSqlOrm
     /// 并按 SchemaSyncColumns 决定要不要逐列比形状（补列、改长度与标度、改可空、重发备注、补索引）；
     /// Script 只生成建表 DDL 不执行，列级那一档在它身上判不了（不连库就没有"库里现形状"那半份判据），
     /// 结果里的 NotJudged 会指名这一句。库里多出来的那条索引默认只进"要人工"清单，
-    /// 要它真 DROP 得开 SchemaSyncDropIndexes。非 Development 环境下 Execute 要求 ForceSchemaSync 为 true，
+    /// 要它真 DROP 得开 SchemaSyncDropIndexes。库里多出来的那一列同样默认只进"要人工"清单，
+    /// 要它真 DROP 得开 SchemaSyncDropColumns（开了之后被普通索引覆盖的列会先删索引再删列，
+    /// 唯一约束引用的列仍留"要人工"）。非 Development 环境下 Execute 要求 ForceSchemaSync 为 true，
     /// 否则抛 InvalidOperationException。</summary>
     public Task<SchemaSyncResult> SyncStructureAsync(CancellationToken ct = default)
         => SyncStructureAsync(scope: null, ct);
@@ -547,7 +558,7 @@ public sealed class QuickSqlOrm
         if (policy == SchemaSyncPolicy.Execute)
             GuardSchemaSyncAllowed();
 
-        var syncer = new Core.Schema.SchemaSyncer(Provider, Schemas, Sources, Options.SchemaSyncColumns, Options.SchemaSyncDropIndexes);
+        var syncer = new Core.Schema.SchemaSyncer(Provider, Schemas, Sources, Options.SchemaSyncColumns, Options.SchemaSyncDropIndexes, Options.SchemaSyncDropColumns);
 
         return await syncer.SyncAsync(policy, scope, ct).ConfigureAwait(false);
     }

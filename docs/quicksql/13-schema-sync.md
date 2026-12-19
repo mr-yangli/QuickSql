@@ -33,7 +33,7 @@ File.WriteAllText($"schema_{DateTime.Now:yyyyMMddHHmmss}.sql", result.Ddl);
 
 ## 2. 一张已有的表会改什么
 
-`SchemaSyncColumns = true`（默认）时逐列比对契约与库里的现形状，**只发"没有的那一半"**：
+`SchemaSyncColumns = true`（默认）时逐列比对契约与库里的现形状，按计划补缺、改差、补索引：
 
 | 会发 | 说明 |
 | --- | --- |
@@ -41,13 +41,16 @@ File.WriteAllText($"schema_{DateTime.Now:yyyyMMddHHmmss}.sql", result.Ddl);
 | `ALTER COLUMN` 改列 | 长度、标度、可空性对不上的改回来 |
 | 重发列/表备注 | 新增/被改/备注变了的列（`ALTER` 会抹掉备注，必须重发） |
 | `CREATE INDEX` | 契约有、库里没有的索引（判据是列的序列，不是名字） |
-| `DROP INDEX` | 库里多出的索引——**只在 `SchemaSyncDropIndexes = true` 才发**（删索引有拖慢查询风险，单独显式开） |
+| `DROP INDEX` | 库里多出的索引——一般**只在 `SchemaSyncDropIndexes = true` 才发**（删索引有拖慢查询风险，单独显式开）；例外：覆盖被删列的普通索引是删列的依赖物，开 `SchemaSyncDropColumns` 时会自动先进 `DropIndexes` 先删 |
+| `DROP COLUMN` | 库里多出的列——**只在 `SchemaSyncDropColumns = true` 才发**（删列会带走那一列的数据，单独显式开）；覆盖该列的普通索引会先进 `DropIndexes` 先删，**即使 `SchemaSyncDropIndexes` 没开**——顺序固定为 `DROP INDEX` → `DROP COLUMN`；被唯一约束或主键引用的列、被库里其他依赖对象引用（外键/检查与默认约束/计算列与生成列/表达式或部分索引/架构绑定视图函数等）的列、以及读不回索引清单的家（`SchemaTable.Indexes` 为 `null`）不删列 |
+
+**删列与依赖索引的顺序**：「有索引先删索引，再删列」。开了 `SchemaSyncDropColumns` 之后，被额外列覆盖的普通索引是删列的依赖物：计划层把它排进 `DropIndexes`（即使 `SchemaSyncDropIndexes = false`），执行层先发 `DROP INDEX` 再发 `ALTER TABLE … DROP COLUMN`，并在 `DroppedIndexes` / `DroppedColumns` 各记一笔。唯一约束引用的列仍进 `Refused`（`DROP INDEX` 删不动约束）；读不回索引清单的家也不删列。外键、检查/默认约束、计算/生成列、表达式/部分索引、架构绑定视图等挡 `DROP COLUMN` 的依赖对象由读侧（`SchemaTable.ColumnDropBlockers`）指名到列，计划层据此拒删并点名到具体对象（要人工先拆）。
 
 **收紧 `NOT NULL` 之前先问库一句**：把可空列收紧成 `NOT NULL` 的 `ALTER`，发之前逐列探"存量里有没有空值"——有空值整句不发（进 `SkippedNullabilityTightening` 并给出路：回填后下一趟自动收紧）；探针答不出照发并在 `NotJudged` 记一行。
 
 **计划层就拒的（永远不做，进 `Refused`）**：
 
-- 删列（删列带走数据）；
+- 删列（默认不删；`SchemaSyncDropColumns = true` 才删，删列带走数据；被唯一约束/主键引用的列、被外键/检查与默认约束/计算与生成列/表达式或部分索引/架构绑定视图函数等依赖对象引用的列，以及读不回索引清单的家仍拒）；
 - 主键任何不一致（改主键要连外键索引重建，未建模）;
 - 自增/值归库给的列缺在库里或形状不符；
 - NOT NULL 新列而库里已有行没值可填（先按可空建、回填、再收紧）;
@@ -64,11 +67,12 @@ var result = await orm.SyncStructureAsync();
 
 result.CreatedTables;                   // 建出来的表
 result.Executed;                        // 真发出去过至少一句（连了库但没发= false）
-result.IsEmpty;                         // 六份动作清单全空（判不了/要人工两份话单不算）
+result.IsEmpty;                         // 七份动作清单全空（判不了/要人工两份话单不算）
 result.AddedColumns;                    // 表.列
 result.AlteredColumns;                  // 表.列
 result.AppliedComments;                 // 发过备注的列（表自身只写表名）
 result.CreatedIndexes; / .DroppedIndexes;
+result.DroppedColumns;                  // 删掉的列，表.列（SchemaSyncDropColumns = true 才可能非空）
 result.DdlStatements;                   // 逐句 DDL 原文（Execute 档也看得到——DDL 不走 Aop 日志钩子）
 result.Ddl;                             // Script 档的完整脚本；Execute 档为空串
 result.NotJudged;                       // 这一家读不出所以判不了的档

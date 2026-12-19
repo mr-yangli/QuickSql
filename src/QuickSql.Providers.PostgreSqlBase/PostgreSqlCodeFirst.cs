@@ -141,6 +141,19 @@ public class PostgreSqlCodeFirst(PostgreSqlTypes types) : ICodeFirstDialect
         return true;
     }
 
+    /// <summary>删库里读回来的那一列。DROP COLUMN 带模式限定的表名（与 ADD COLUMN 同一条 EmitTable），
+    /// 列名走本家标识符策略。引用这一列的普通索引已由计划层排进 DropIndexes 先发（这一家其实会替我们
+    /// 级联删，但显式先删让两家的语句序一致、也让"删了什么"在 DroppedIndexes 里读得出来）；唯一约束与
+    /// 主键引用的列在计划层就拒了，走不到这里。</summary>
+    public bool TryEmitDropColumn(SqlWriter writer, TableInfo table, SchemaColumn column)
+    {
+        writer.Append("ALTER TABLE ");
+        EmitTable(writer, table);
+        writer.Append(" DROP COLUMN ").Append(Identifiers.Quote(column.Name));
+
+        return true;
+    }
+
     string Definition(ColumnContract column)
     {
         var writer = new SqlWriter(new(), '@');

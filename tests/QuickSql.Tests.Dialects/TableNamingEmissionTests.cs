@@ -254,7 +254,7 @@ public sealed class TableNamingEmissionTests
         Assert.Contains("第一列都必须是 TIMESTAMP", intId.Message);
     }
 
-    /// <summary>收 <see cref="TableInfo"/> 的接口成员是一个<em>闭集</em>，十二颗各有角色：DML 侧只有
+    /// <summary>收 <see cref="TableInfo"/> 的接口成员是一个<em>闭集</em>，十三颗各有角色：DML 侧只有
     /// <see cref="ISqlDialect.EmitTableName"/> 一颗，<c>WriteTargetAlias</c> 是同一条分岔的别名那半
     /// （Oracle 血统的自引用名就是表名，所以它也得收这颗值）；<c>ICodeFirstDialect</c> 那六颗只可能被喂换算好的片，
     /// 那一头由 <see cref="Nothing_a_family_emits_ever_carries_a_placeholder"/> 的 DDL 两格量；
@@ -262,8 +262,11 @@ public sealed class TableNamingEmissionTests
     /// 读系统表那两颗把名字放进绑定参数、不进文本。新开第十一颗就是"又开了一条命名的路"，必须人来认账。
     /// <b>本条认的账第一颗是 <c>TryEmitDropIndex</c></b>：§9.5 结构同步"库里多出的那条索引要不要删"
     /// 那一档开的（<c>SchemaSyncDropIndexes</c>，默认关，用户 2026-10-06 当面定的那一颗）。
-    /// 它带默认实现（false = 这一家不接），所以今天只有 SQL Server 一家覆写；它把表名写进的是
-    /// <c>DROP INDEX … ON 表</c> 的表名那一格，走 <c>EmitTableName</c> 同一条发射路径，不另造口径。
+    /// 它带默认实现（false = 这一家不接），今天四家覆写（SQL Server、PostgreSQL 血统、MySQL 血统、DuckDB）；
+    /// 它把表名写进的是 <c>DROP INDEX … ON 表</c> 或带模式的独立索引名那一格，走 <c>EmitTableName</c>
+    /// 同一条发射路径，不另造口径。第十三颗是 <c>TryEmitDropColumn</c>（<c>SchemaSyncDropColumns</c>，
+    /// 默认关，用户要求的「有索引先删索引再删列」）：默认实现同样 false，覆写与 <c>TryEmitDropIndex</c>
+    /// 同一批四家，表名进 <c>ALTER TABLE 表 DROP COLUMN 列</c> 那一格，与 <c>EmitAddColumn</c> 同一条路径。
     /// <para><b>第十二颗是 <c>ColumnHasNullsAsync</c></b>（v0.39）：结构同步要把一列<em>收紧</em>成
     /// <c>NOT NULL</c> 之前问的那一句"库里有没有空值"——问的必须是<em>这一张表的这一列</em>，所以表名进名单。
     /// 它收的是<em>带引号的发射字形</em>而不是绑定参数（对象名参数化不了），与读系统表那两颗同一格纪律：
@@ -286,6 +289,7 @@ public sealed class TableNamingEmissionTests
             "ICodeFirstDialect.EmitAlterColumnPrecision",
             "ICodeFirstDialect.EmitCreateIndex",
             "ICodeFirstDialect.TryEmitColumnComment",
+            "ICodeFirstDialect.TryEmitDropColumn",
             "ICodeFirstDialect.TryEmitDropIndex",
             "ICodeFirstDialect.TryEmitTableComment",
             "IKeyStrategy.IdentityInsertToggle",

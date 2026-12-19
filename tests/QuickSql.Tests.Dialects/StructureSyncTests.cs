@@ -419,6 +419,206 @@ public sealed class StructureSyncTests
         Assert.Empty(plan.DropIndexes);
     }
 
+    // ── 删列：另一颗 opt-in 开关，依赖索引先删 ──────────────────────────
+
+    /// <summary>默认那一档下库里多出的列只进"要人工"并指名出路：删列会把那一列的数据一起带走，
+    /// 与删索引同属必须显式放行的动作。</summary>
+    [Fact]
+    public void The_default_switch_leaves_the_extra_column_refused_with_the_way_out()
+    {
+        var plan = Diff([.. CurrentStore(), Col("Legacy", "ntext")]);
+
+        Assert.Empty(plan.DropColumns);
+        Assert.Single(plan.Refused, r => r.Contains("Legacy", StringComparison.Ordinal)
+            && r.Contains("不删列", StringComparison.Ordinal)
+            && r.Contains("SchemaSyncDropColumns", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void An_extra_store_column_is_dropped_when_the_column_switch_is_on()
+    {
+        var plan = Diff([.. CurrentStore(), Col("Legacy", "ntext")], dropColumns: true);
+
+        Assert.Equal(["Legacy"], plan.DropColumns.Select(c => c.Name));
+        Assert.Empty(plan.DropIndexes);
+        Assert.Empty(plan.Refused);
+    }
+
+    /// <summary>被删列覆盖的普通索引是删列的依赖物：即使 <c>SchemaSyncDropIndexes</c> 没开也进
+    /// <c>DropIndexes</c>，计划里索引与列同时在清单上，执行层按 <c>DropIndexes → DropColumns</c> 先删索引再删列；
+    /// 它不再重复进"要人工"。</summary>
+    [Fact]
+    public void An_index_covering_the_dropped_column_is_dropped_even_without_the_index_switch()
+    {
+        var plan = Diff([.. CurrentStore(), Col("Legacy", "ntext")], indexes: [
+            new SchemaIndex("IX_QUICKSQL_SHAPE_Title", false, ["Title"]),
+            new SchemaIndex("IX_extra_on_legacy", false, ["Legacy"]),
+        ], dropColumns: true);
+
+        Assert.Equal(["IX_extra_on_legacy"], plan.DropIndexes.Select(i => i.Name));
+        Assert.Equal(["Legacy"], plan.DropColumns.Select(c => c.Name));
+        Assert.Empty(plan.Refused);
+    }
+
+    /// <summary>与删列无关的额外索引不跟着走：<c>SchemaSyncDropIndexes</c> 没开时它照旧留在"要人工"。</summary>
+    [Fact]
+    public void An_unrelated_extra_index_stays_manual_when_only_columns_are_dropped()
+    {
+        var plan = Diff([.. CurrentStore(), Col("Legacy", "ntext")], indexes: [
+            new SchemaIndex("IX_QUICKSQL_SHAPE_Title", false, ["Title"]),
+            new SchemaIndex("IX_extra_on_legacy", false, ["Legacy"]),
+            new SchemaIndex("IX_extra_on_amount", false, ["Amount"]),
+        ], dropColumns: true);
+
+        Assert.Equal(["IX_extra_on_legacy"], plan.DropIndexes.Select(i => i.Name));
+        Assert.Equal(["Legacy"], plan.DropColumns.Select(c => c.Name));
+        Assert.Single(plan.Refused, r => r.Contains("IX_extra_on_amount", StringComparison.Ordinal));
+    }
+
+    /// <summary>唯一约束引用的列即便开了删列也不删：DROP INDEX 删不动约束，删列前要先拆约束（要人工）。</summary>
+    [Fact]
+    public void A_constrained_extra_column_is_still_manual_with_the_column_switch_on()
+    {
+        var plan = Diff([.. CurrentStore(), Col("Legacy", "ntext")], indexes: [
+            new SchemaIndex("IX_QUICKSQL_SHAPE_Title", false, ["Title"]),
+            new SchemaIndex("UQ_shape_legacy", true, ["Legacy"]) { IsConstraint = true },
+        ], dropColumns: true);
+
+        Assert.Empty(plan.DropColumns);
+        Assert.Empty(plan.DropIndexes);
+        Assert.Contains(plan.Refused, r => r.Contains("Legacy", StringComparison.Ordinal) && r.Contains("删列要先拆约束", StringComparison.Ordinal));
+        Assert.Contains(plan.Refused, r => r.Contains("UQ_shape_legacy", StringComparison.Ordinal) && r.Contains("约束", StringComparison.Ordinal));
+    }
+
+    /// <summary>主键列删不得：DROP COLUMN 发不掉主键约束，要重建约束与引用它的每一张表（要人工）。</summary>
+    [Fact]
+    public void A_primary_key_extra_column_is_refused_even_with_the_column_switch_on()
+    {
+        var plan = Diff([.. CurrentStore(), Col("Legacy", "int", pk: true)], dropColumns: true);
+
+        Assert.Empty(plan.DropColumns);
+        Assert.Contains(plan.Refused, r => r.Contains("Legacy", StringComparison.Ordinal) && r.Contains("主键", StringComparison.Ordinal));
+    }
+
+    /// <summary>主键位读不出（null）与"是主键"一样不能放行：不能把读不出当成"不是主键"。</summary>
+    [Fact]
+    public void An_unknown_primary_key_bit_is_refused_with_the_column_switch_on()
+    {
+        var plan = Diff([.. CurrentStore(), Col("Legacy", "int", pk: null)], dropColumns: true);
+
+        Assert.Empty(plan.DropColumns);
+        Assert.Contains(plan.Refused, r => r.Contains("Legacy", StringComparison.Ordinal)
+            && r.Contains("主键", StringComparison.Ordinal)
+            && r.Contains("读不出来", StringComparison.Ordinal));
+    }
+
+    /// <summary>读侧报回的外键/检查约束/计算列/表达式索引等依赖对象：即便开了删列也拒，
+    /// 并在"要人工"里点名到具体的依赖对象。</summary>
+    [Fact]
+    public void A_column_with_a_library_dependency_is_refused_with_the_column_switch_on()
+    {
+        var contract = Contract<Shape>();
+        var store = new SchemaTable(contract.Table, [.. CurrentStore(), Col("Legacy", "ntext")])
+        {
+            Comment = "形状表",
+            Indexes = [new SchemaIndex("IX_QUICKSQL_SHAPE_Title", false, ["Title"])],
+            ColumnDropBlockers = [new SchemaColumnBlocker("Legacy", "DF_shape_legacy", "默认约束")],
+        };
+
+        var plan = StructureDiff.Build(contract, store, Reader, IdentifierPolicy.SqlServer, dropColumns: true);
+
+        Assert.Empty(plan.DropColumns);
+        Assert.Contains(plan.Refused, r => r.Contains("Legacy", StringComparison.Ordinal)
+            && r.Contains("DF_shape_legacy", StringComparison.Ordinal)
+            && r.Contains("默认约束", StringComparison.Ordinal));
+    }
+
+    /// <summary>同名索引正好覆盖这一趟要删的列：它不再按"撞名"拒绝契约索引，而是作为删列依赖物
+    /// 先进 DropIndexes，契约索引本轮照常在 DROP COLUMN 之后建出来（DROP INDEX → DROP COLUMN → CREATE INDEX）。</summary>
+    [Fact]
+    public void A_name_clash_covering_the_dropped_column_is_dropped_and_recreated()
+    {
+        var plan = Diff([.. CurrentStore(), Col("Legacy", "ntext")], indexes: [
+            new SchemaIndex("IX_QUICKSQL_SHAPE_Title", false, ["Legacy"]),
+        ], dropColumns: true);
+
+        Assert.Equal(["Legacy"], plan.DropColumns.Select(c => c.Name));
+        Assert.Equal(["IX_QUICKSQL_SHAPE_Title"], plan.DropIndexes.Select(i => i.Name));
+        Assert.Equal(["IX_QUICKSQL_SHAPE_Title"], plan.CreateIndexes.Select(i => i.Name));
+        Assert.Empty(plan.Refused);
+    }
+
+    /// <summary>发射侧写不出删索引那一句时，覆盖额外列的索引排不走，这一列就不能进删列清单
+    /// （否则执行层会先跳过删索引再发 DROP COLUMN，在有索引的库上撞库）；这一列进"判不了"。</summary>
+    [Fact]
+    public void A_column_whose_covering_index_cannot_be_emitted_is_not_dropped()
+    {
+        var contract = Contract<Shape>();
+        var store = new SchemaTable(contract.Table, [.. CurrentStore(), Col("Legacy", "ntext")])
+        {
+            Comment = "形状表",
+            Indexes = [
+                new SchemaIndex("IX_QUICKSQL_SHAPE_Title", false, ["Title"]),
+                new SchemaIndex("IX_extra_on_legacy", false, ["Legacy"]),
+            ],
+        };
+
+        var plan = StructureDiff.Build(
+            contract,
+            store,
+            Reader,
+            IdentifierPolicy.SqlServer,
+            dropColumns: true,
+            canDropColumn: static _ => true,
+            canDropIndex: static _ => false);
+
+        Assert.Empty(plan.DropColumns);
+        Assert.Empty(plan.DropIndexes);
+        Assert.Contains(plan.NotJudged, n => n.Contains("Legacy", StringComparison.Ordinal) && n.Contains("写不出删索引", StringComparison.Ordinal));
+    }
+
+    /// <summary>发射侧写不出删列那一句时这一列不进计划，只进"判不了"，也不连带删掉依赖索引。</summary>
+    [Fact]
+    public void A_column_whose_drop_cannot_be_emitted_is_not_dropped()
+    {
+        var contract = Contract<Shape>();
+        var store = new SchemaTable(contract.Table, [.. CurrentStore(), Col("Legacy", "ntext")])
+        {
+            Comment = "形状表",
+            Indexes = [
+                new SchemaIndex("IX_QUICKSQL_SHAPE_Title", false, ["Title"]),
+                new SchemaIndex("IX_extra_on_legacy", false, ["Legacy"]),
+            ],
+        };
+
+        var plan = StructureDiff.Build(
+            contract,
+            store,
+            Reader,
+            IdentifierPolicy.SqlServer,
+            dropColumns: true,
+            canDropColumn: static _ => false,
+            canDropIndex: static _ => true);
+
+        Assert.Empty(plan.DropColumns);
+        Assert.Empty(plan.DropIndexes);
+        Assert.Contains(plan.NotJudged, n => n.Contains("Legacy", StringComparison.Ordinal) && n.Contains("写不出删列", StringComparison.Ordinal));
+    }
+
+    /// <summary>读不回索引清单的家（Indexes 为 null）：判不了这一列上有没有索引，就不删列——
+    /// 不把"读不出"当成"没有索引"，那样发的 DROP COLUMN 会在有索引的库上撞库。</summary>
+    [Fact]
+    public void A_family_that_cannot_read_indexes_never_drops_columns()
+    {
+        var contract = Contract<Shape>();
+        var blind = new SchemaTable(contract.Table, [.. CurrentStore(), Col("Legacy", "ntext")]) { Comment = "形状表" };
+
+        var plan = StructureDiff.Build(contract, blind, Reader, IdentifierPolicy.SqlServer, dropColumns: true);
+
+        Assert.Empty(plan.DropColumns);
+        Assert.Contains(plan.Refused, r => r.Contains("Legacy", StringComparison.Ordinal) && r.Contains("索引清单", StringComparison.Ordinal));
+    }
+
     // ── PG 家：五档从"判不了"换成有读数 ───────────────────────────────
 
     /// <summary>本家自这一笔起是<em>第二家</em>五档全读的库（第一家是上面那批用例用的 T-SQL）。
@@ -783,6 +983,56 @@ public sealed class StructureSyncTests
         Assert.Equal(string.Empty, writer.ToString());
     }
 
+    [Fact]
+    public void The_TSQL_drop_column_statement_names_the_table_and_the_column()
+    {
+        var sql = Statement(w => Assert.True(
+            Sql.CodeFirst.TryEmitDropColumn(w, Contract<Shape>().Table, Col("Legacy", "ntext")))).ToString();
+
+        Assert.Equal("ALTER TABLE [dbo].[QUICKSQL_SHAPE] DROP COLUMN [Legacy]", sql);
+    }
+
+    [Fact]
+    public void The_PG_drop_column_statement_names_the_table_and_the_column()
+    {
+        var sql = Statement(w => Assert.True(
+            Pg.CodeFirst.TryEmitDropColumn(w, PgContract<Shape>().Table, Col("Legacy", "ntext")))).ToString();
+
+        Assert.Equal("ALTER TABLE \"public\".\"QUICKSQL_SHAPE\" DROP COLUMN \"Legacy\"", sql);
+    }
+
+    [Fact]
+    public void The_mysql_drop_column_statement_names_the_table_and_the_column()
+    {
+        var sql = Statement(w => Assert.True(
+            My.CodeFirst.TryEmitDropColumn(w, MyContract<Shape>().Table, Col("Legacy", "ntext")))).ToString();
+
+        Assert.Equal("ALTER TABLE `QUICKSQL_SHAPE` DROP COLUMN `Legacy`", sql);
+    }
+
+    [Fact]
+    public void The_duckdb_drop_column_statement_names_the_table_and_the_column()
+    {
+        var provider = DuckDb.Provider(SqlServer.NoDriverFactory.Instance);
+        var table = new GeneratedEntitySchemaRegistry(provider).Contract<Shape>().Table;
+        var sql = Statement(w => Assert.True(
+            provider.CodeFirst.TryEmitDropColumn(w, table, Col("Legacy", "ntext")))).ToString();
+
+        Assert.Equal("ALTER TABLE \"public\".\"QUICKSQL_SHAPE\" DROP COLUMN \"Legacy\"", sql);
+    }
+
+    /// <summary>没接这一颗的家（例如读侧交不回索引清单、写侧也没有删索引那一句的 SQLite）
+    /// 交回 false 且不写一个字：Core 因此把它记进"判不了"，不把"没有"退化成空句。</summary>
+    [Fact]
+    public void A_family_that_does_not_drop_columns_declines()
+    {
+        var provider = Sqlite.Provider(SqlServer.NoDriverFactory.Instance);
+        var writer = Statement(w => Assert.False(
+            provider.CodeFirst.TryEmitDropColumn(w, Contract<Plain>().Table, Col("Legacy", "text"))));
+
+        Assert.Equal(string.Empty, writer.ToString());
+    }
+
     /// <summary>没有列注释这一档的两家交回 false 且不写一个字——Core 因此把那一格记进"判不了"，
     /// 而不是发一句空文本、也不是改走别的形状（那一条退路从前写在注里，今天由结果清单兑现）。</summary>
     [Theory]
@@ -871,7 +1121,7 @@ public sealed class StructureSyncTests
             Indexes = indexes ?? [new SchemaIndex("IX_QUICKSQL_SHAPE_Title", false, ["Title"])],
         };
 
-    static StructurePlan Diff(IReadOnlyList<SchemaColumn> columns, string? comment = "形状表", List<SchemaIndex>? indexes = null, bool dropIndexes = false)
+    static StructurePlan Diff(IReadOnlyList<SchemaColumn> columns, string? comment = "形状表", List<SchemaIndex>? indexes = null, bool dropIndexes = false, bool dropColumns = false)
     {
         var contract = Contract<Shape>();
         var store = new SchemaTable(contract.Table, columns)
@@ -881,10 +1131,10 @@ public sealed class StructureSyncTests
             Indexes = indexes ?? [new SchemaIndex("IX_QUICKSQL_SHAPE_Title", false, ["Title"])],
         };
 
-        return StructureDiff.Build(contract, store, Reader, IdentifierPolicy.SqlServer, dropIndexes);
+        return StructureDiff.Build(contract, store, Reader, IdentifierPolicy.SqlServer, dropIndexes, dropColumns);
     }
 
-    static SchemaColumn Col(string name, string type, bool nullable = false, string? comment = "", bool identity = false, bool pk = false)
+    static SchemaColumn Col(string name, string type, bool nullable = false, string? comment = "", bool identity = false, bool? pk = false)
         => new(name, type, null, null, nullable, 1) { Comment = comment, IsIdentity = identity, IsPrimaryKey = pk };
 
     /// <summary>只声明存储类型名的列契约：形状那一颗判据吃的正是它（<c>StoreTypeName</c> 非空即"显式声明"）。</summary>

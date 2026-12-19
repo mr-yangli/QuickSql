@@ -105,8 +105,133 @@ public sealed class MySqlSchemaReader : ISchemaReader
         }
 
         var indexes = await ReadIndexesAsync(connection, table, columns, ct).ConfigureAwait(false);
+        var blockers = await ReadColumnDropBlockersAsync(connection, table, ct).ConfigureAwait(false);
 
-        return new SchemaTable(table, [.. columns]) { Comment = tableComment, Indexes = indexes };
+        return new SchemaTable(table, [.. columns])
+        {
+            Comment = tableComment,
+            Indexes = indexes,
+            ColumnDropBlockers = blockers,
+        };
+    }
+
+    /// <summary>外键（本表出向 + 别的表引用本表）：这一家删列时被外键挡住会直接报错；
+    /// 外键的支撑索引已由索引清单里 <c>IsConstraint=true</c> 挡掉，但"被别的表引用"那一向
+    /// 没有支撑索引在本表上，只能靠这一句指名到列。</summary>
+    const string ForeignKeyBlockersSql = """
+        SELECT k.column_name, k.constraint_name, '外键'
+        FROM information_schema.key_column_usage k
+        WHERE k.table_schema = COALESCE(NULLIF(@schema, ''), DATABASE())
+          AND k.table_name = @table
+          AND k.referenced_table_name IS NOT NULL
+          AND k.referenced_column_name IS NOT NULL
+        UNION ALL
+        SELECT k.referenced_column_name, CONCAT(k.constraint_name, '（来自 ', k.table_name, '）'), '外键（被引用）'
+        FROM information_schema.key_column_usage k
+        WHERE k.referenced_table_schema = COALESCE(NULLIF(@schema, ''), DATABASE())
+          AND k.referenced_table_name = @table
+          AND k.referenced_column_name IS NOT NULL
+        """;
+
+    /// <summary>CHECK 约束（MySQL 8.0.16+ 才有 check_constraints 这一张目录视图）。check_clause 是归一后的
+    /// 表达式文本，标识符带反引号：按反引号包住的列名匹配，避免把 "Id" 匹配进 "Id2"。只在这版目录存在时才查。</summary>
+    const string CheckConstraintBlockersSql = """
+        SELECT DISTINCT c.column_name, cc.constraint_name, '检查约束'
+        FROM information_schema.table_constraints tc
+        JOIN information_schema.check_constraints cc
+          ON cc.constraint_schema = tc.constraint_schema AND cc.constraint_name = tc.constraint_name
+        JOIN information_schema.columns c
+          ON c.table_schema = tc.table_schema AND c.table_name = tc.table_name
+         AND cc.check_clause LIKE CONCAT('%`', REPLACE(c.column_name, '`', '``'), '`%')
+        WHERE tc.table_schema = COALESCE(NULLIF(@schema, ''), DATABASE())
+          AND tc.table_name = @table
+          AND tc.constraint_type = 'CHECK'
+        """;
+
+    /// <summary>函数索引（MySQL 8.0.13+ 的 statistics.expression）：读索引那一趟刻意跳过 column_name 为 NULL 的行，
+    /// 这里按 expression 文本里反引号包住的列名把它们指名回列上。否则删列撞函数索引时计划层看不见。</summary>
+    const string FunctionalIndexBlockersSql = """
+        SELECT DISTINCT c.column_name, s.index_name, '函数索引'
+        FROM information_schema.statistics s
+        JOIN information_schema.columns c
+          ON c.table_schema = s.table_schema AND c.table_name = s.table_name
+         AND s.expression LIKE CONCAT('%`', REPLACE(c.column_name, '`', '``'), '`%')
+        WHERE s.table_schema = COALESCE(NULLIF(@schema, ''), DATABASE())
+          AND s.table_name = @table
+          AND s.column_name IS NULL
+          AND s.expression IS NOT NULL
+        """;
+
+    /// <summary>生成列（VIRTUAL / STORED，5.7+ 的 generation_expression）：生成列依赖基础列，
+    /// 删基础列前 MySQL 会报 generated column dependency 而拒。读侧把生成列指名到它引用的基础列上。</summary>
+    const string GeneratedColumnBlockersSql = """
+        SELECT DISTINCT c.column_name, g.column_name, '生成列'
+        FROM information_schema.columns g
+        JOIN information_schema.columns c
+          ON c.table_schema = g.table_schema AND c.table_name = g.table_name
+         AND g.generation_expression LIKE CONCAT('%`', REPLACE(c.column_name, '`', '``'), '`%')
+        WHERE g.table_schema = COALESCE(NULLIF(@schema, ''), DATABASE())
+          AND g.table_name = @table
+          AND g.generation_expression IS NOT NULL
+          AND g.generation_expression <> ''
+          AND g.column_name <> c.column_name
+        """;
+
+    static async Task<IReadOnlyList<SchemaColumnBlocker>> ReadColumnDropBlockersAsync(
+        DbConnection connection,
+        TableInfo table,
+        CancellationToken ct)
+    {
+        var blockers = new List<SchemaColumnBlocker>();
+
+        await ReadAsync(connection, ForeignKeyBlockersSql, table, blockers, ct).ConfigureAwait(false);
+
+        // 旧版本（5.7 前的目录 / OceanBase 的兼容号 / MariaDB）没有下面的表或列：
+        // 只在明确的 MySQL 8 版本号上查，不拿未知目录去撞整趟同步。版本解析失败按旧版处理。
+        var versionText = connection.ServerVersion;
+        var mysqlFamily = !versionText.Contains("MariaDB", StringComparison.OrdinalIgnoreCase);
+        var version = mysqlFamily ? ParseVersion(versionText) : null;
+
+        if (version >= new Version(8, 0, 13))
+            await ReadAsync(connection, FunctionalIndexBlockersSql, table, blockers, ct).ConfigureAwait(false);
+
+        if (version >= new Version(8, 0, 16))
+            await ReadAsync(connection, CheckConstraintBlockersSql, table, blockers, ct).ConfigureAwait(false);
+
+        if (version is not null && version >= new Version(5, 7))
+            await ReadAsync(connection, GeneratedColumnBlockersSql, table, blockers, ct).ConfigureAwait(false);
+
+        return blockers;
+    }
+
+    /// <summary>从 ServerVersion 开头取数字点串（MySQL 是 <c>8.4.8</c>，带后缀的取前缀段）。
+    /// 解析不了返回 null，调用方按旧版处理、不赌目录。</summary>
+    static Version? ParseVersion(string text)
+    {
+        var span = text.AsSpan().Trim();
+        var length = 0;
+
+        while (length < span.Length && (char.IsDigit(span[length]) || span[length] == '.'))
+            length++;
+
+        return length > 0 && Version.TryParse(span[..length].TrimEnd('.'), out var version) ? version : null;
+    }
+
+    static async Task ReadAsync(
+        DbConnection connection,
+        string sql,
+        TableInfo table,
+        List<SchemaColumnBlocker> blockers,
+        CancellationToken ct)
+    {
+        await using var command = Command(connection, sql);
+        command.Parameters.Add(Parameter(command, "schema", table.Schema ?? string.Empty));
+        command.Parameters.Add(Parameter(command, "table", table.Name));
+
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            blockers.Add(new SchemaColumnBlocker(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
     }
 
     /// <summary>索引那一趟读两件事：非主键的那几条原样交回，主键（目录里那颗 PRIMARY）的列回写进

@@ -9,7 +9,7 @@ namespace QuickSql.Providers.PostgreSqlBase;
 /// 表达式索引（indkey 那格是 0）整条挡在读侧之外：契约表达不了它，读回来会在"库里多出一条索引"里
 /// 多一条假名，开了删索引那档会被删掉。备注从 pg_description 读（表 objsubid=0、列等于 attnum），
 /// 自增位读两半（is_identity 或 SERIAL 的 nextval 默认值）。</summary>
-public sealed class PostgreSqlSchemaReader : ISchemaReader
+public class PostgreSqlSchemaReader : ISchemaReader
 {
     /// <summary>备注那颗 LEFT JOIN 不成的意思是"这一列没写备注"，交回空串而不是 null：null 说的是
     /// "这一家没有列注释这个概念"，那会把整档备注同步关掉，"库里备注被删掉"就永远读不回来。
@@ -55,6 +55,83 @@ public sealed class PostgreSqlSchemaReader : ISchemaReader
         LEFT JOIN pg_constraint con ON con.conrelid = t.oid AND con.conname = ic.relname AND con.contype IN ('u', 'x')
         WHERE ns.nspname = @schema AND t.relname = @table AND 0 <> ALL (i.indkey::int[])
         ORDER BY ic.relname, k.ord
+        """;
+
+    /// <summary>删列前会挡住 <c>DROP COLUMN</c>、或读侧刻意没当成普通索引交回的库依赖：
+    /// ① 本表上的外键与检查约束（conkey 是被约束的列）；② 别的表外键引用本表的列（confkey，被引用列）；
+    /// ③ 检查约束经 pg_depend 的列级依赖（老版本目录里 conkey 可能为空）；
+    /// ④ 表达式索引与部分索引（indexprs/indpred 非空）经由 pg_depend 对列的反向依赖——
+    /// 它们进不了普通索引清单（表达式那格的 indkey 是 0），但删列时库会连带删掉它们或拒绝；
+    /// ⑤ 视图/规则经由 pg_rewrite 的 pg_depend 依赖；⑥ 生成列经 pg_depend 的列级依赖。
+    /// 读侧不把"没列出来"当成"这一列上没有依赖"。</summary>
+    const string ColumnDropBlockersSql = """
+        SELECT a.attname, con.conname,
+               CASE con.contype WHEN 'f' THEN '外键' ELSE '检查约束' END
+        FROM pg_constraint con
+        JOIN pg_class t ON t.oid = con.conrelid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(con.conkey)
+        WHERE ns.nspname = @schema AND t.relname = @table AND con.contype IN ('f', 'c') AND a.attnum > 0
+        UNION
+        SELECT a.attname, con.conname, '外键（被引用）'
+        FROM pg_constraint con
+        JOIN pg_class t ON t.oid = con.confrelid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(con.confkey)
+        WHERE ns.nspname = @schema AND t.relname = @table AND con.contype = 'f' AND a.attnum > 0
+        UNION
+        SELECT a.attname, con.conname, '检查约束'
+        FROM pg_constraint con
+        JOIN pg_class t ON t.oid = con.conrelid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_depend d ON d.classid = 'pg_constraint'::regclass
+                        AND d.objid = con.oid
+                        AND d.refclassid = 'pg_class'::regclass
+                        AND d.refobjid = t.oid
+                        AND d.refobjsubid > 0
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+        WHERE ns.nspname = @schema AND t.relname = @table AND con.contype = 'c' AND a.attnum > 0
+        UNION
+        SELECT a.attname, ic.relname, '索引依赖（表达式/部分索引）'
+        FROM pg_index i
+        JOIN pg_class t ON t.oid = i.indrelid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_depend d ON d.classid = 'pg_class'::regclass
+                        AND d.objid = ic.oid
+                        AND d.refclassid = 'pg_class'::regclass
+                        AND d.refobjid = t.oid
+                        AND d.refobjsubid > 0
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+        WHERE ns.nspname = @schema AND t.relname = @table
+          AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL)
+        UNION
+        SELECT a.attname, vc.relname, '视图/规则依赖'
+        FROM pg_depend d
+        JOIN pg_rewrite rw ON rw.oid = d.objid
+        JOIN pg_class vc ON vc.oid = rw.ev_class
+        JOIN pg_class t ON t.oid = d.refobjid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+        WHERE d.classid = 'pg_rewrite'::regclass
+          AND d.refclassid = 'pg_class'::regclass
+          AND d.refobjsubid > 0
+          AND ns.nspname = @schema AND t.relname = @table
+          AND vc.oid <> t.oid
+          AND a.attnum > 0
+        UNION
+        SELECT a.attname, ga.attname, '生成列'
+        FROM pg_depend d
+        JOIN pg_class t ON t.oid = d.refobjid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+        JOIN pg_attribute ga ON ga.attrelid = t.oid AND ga.attnum = d.objsubid
+        WHERE d.classid = 'pg_class'::regclass
+          AND d.objid = t.oid
+          AND d.refclassid = 'pg_class'::regclass
+          AND d.objsubid > 0 AND d.refobjsubid > 0
+          AND d.objsubid <> d.refobjsubid
+          AND ns.nspname = @schema AND t.relname = @table
         """;
 
     /// <summary>量纲探测，只读目录表：不建临时表、不写数据（生产库常禁 DDL 权限）。
@@ -127,8 +204,37 @@ public sealed class PostgreSqlSchemaReader : ISchemaReader
 
         var indexes = await ReadIndexesAsync(connection, schema, table, columns, ct)
             .ConfigureAwait(false);
+        var blockers = await ReadColumnDropBlockersAsync(connection, schema, table, ct)
+            .ConfigureAwait(false);
 
-        return new SchemaTable(table, [.. columns]) { Comment = tableComment, Indexes = indexes };
+        return new SchemaTable(table, [.. columns])
+        {
+            Comment = tableComment,
+            Indexes = indexes,
+            ColumnDropBlockers = blockers,
+        };
+    }
+
+    /// <summary>删列依赖那一趟。开成虚口是给 DuckDB 那种"共享 PG 血统、目录视图却未必齐"的叶子退回
+    /// 不去查（它们没有这一格的实测读数）；契约要求返回可空清单，默认这一家真查。</summary>
+    protected virtual async Task<IReadOnlyList<SchemaColumnBlocker>?> ReadColumnDropBlockersAsync(
+        DbConnection connection,
+        string schema,
+        TableInfo table,
+        CancellationToken ct)
+    {
+        var blockers = new List<SchemaColumnBlocker>();
+
+        await using var command = Command(connection, ColumnDropBlockersSql);
+        command.Parameters.Add(Parameter(command, "schema", schema));
+        command.Parameters.Add(Parameter(command, "table", table.Name));
+
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            blockers.Add(new SchemaColumnBlocker(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+
+        return blockers;
     }
 
     /// <summary>索引一趟读两件事：非主键的那几条原样交回，主键那一条的列回写进 SchemaColumn.IsPrimaryKey

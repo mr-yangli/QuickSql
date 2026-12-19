@@ -130,6 +130,18 @@ public class MySqlCodeFirst(MySqlTypes types) : ICodeFirstDialect
         return true;
     }
 
+    /// <summary>删库里读回来的那一列：ALTER TABLE … DROP COLUMN（表名与 ADD/MODIFY 走同一个 EmitTable，
+    /// 模式为空就不写）。引用这一列的普通索引已由计划层排进 DropIndexes 先发；唯一约束与主键引用的列在
+    /// 计划层就拒了（这一家 DROP COLUMN 遇外键/索引还有自己的拒绝面，不在这里猜）。</summary>
+    public bool TryEmitDropColumn(SqlWriter writer, TableInfo table, SchemaColumn column)
+    {
+        writer.Append("ALTER TABLE ");
+        EmitTable(writer, table);
+        writer.Append(" DROP COLUMN ").Append(Identifiers.Quote(column.Name));
+
+        return true;
+    }
+
     string Definition(ColumnContract column, bool includeComment = false)
     {
         var writer = new SqlWriter(new(), '@');

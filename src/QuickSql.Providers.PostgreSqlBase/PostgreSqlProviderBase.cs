@@ -25,6 +25,7 @@ public abstract class PostgreSqlProviderBase : IDbProvider
         // 各槽位仍然共用同一批实例。
         CodeFirst = CreateCodeFirst(_types);
         _dialect = CreateDialect(kind, _types, _keys, _values, _expressions);
+        Schema = CreateSchemaReader();
 
         // 与 SqlServerProvider / MySqlProviderBase 同一条接线：装载类（导入器）不在工厂的抽象面上，
         // 只能从同一支驱动程序集里按类型名与形状找；构造期仍然一次反射都没有。
@@ -35,6 +36,10 @@ public abstract class PostgreSqlProviderBase : IDbProvider
     /// 而不是在构造里拼一颗新的。types 缺省时就是血统自己那份类型表；参数可被覆写方忽略。</summary>
     protected virtual ICodeFirstDialect CreateCodeFirst(PostgreSqlTypes types) =>
         new PostgreSqlCodeFirst(types);
+
+    /// <summary>读侧缺省是血统那份 <see cref="PostgreSqlSchemaReader"/>。叶子要换（例如 DuckDB 不查删列依赖
+    /// 那一格）在这一层覆写，构造里只 new 一次，各槽位仍各拿自己的实例。</summary>
+    protected virtual ISchemaReader CreateSchemaReader() => new PostgreSqlSchemaReader();
 
     /// <summary>血统的第二道缝：文本层缺省交给 PostgreSqlDialect。它存在的理由是方言构造的六个参数里
     /// 有四个是本类私有的共享实例（keys/values/expressions），叶子没有别的入口能拿到它们。</summary>
@@ -86,7 +91,7 @@ public abstract class PostgreSqlProviderBase : IDbProvider
 
     public ICodeFirstDialect CodeFirst { get; }
 
-    public ISchemaReader Schema { get; } = new PostgreSqlSchemaReader();
+    public ISchemaReader Schema { get; }
 
     public IKeyStrategy Keys => _keys;
 

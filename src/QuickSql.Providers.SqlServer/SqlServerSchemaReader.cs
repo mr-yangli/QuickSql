@@ -40,6 +40,66 @@ public sealed class SqlServerSchemaReader : ISchemaReader
         ORDER BY i.index_id, ic.key_ordinal
         """;
 
+    /// <summary>删列前除了普通索引/唯一约束/主键之外还会挡住 <c>DROP COLUMN</c> 的库对象：
+    /// 默认约束、检查约束（列级与表级）、外键（本表出向与被别的表引用）、计算列、
+    /// 架构绑定的视图/函数引用、用户建的统计信息。它们都不是 DROP INDEX 删得掉的普通索引
+    /// （计算列/统计信息/架构绑定引用也不是索引），读侧只负责把它们指名到列上，
+    /// 计划层据此拒删这一列，不留给执行层撞库。</summary>
+    const string ColumnDropBlockersSql = """
+        SELECT c.name AS column_name, dc.name AS blocker_name, N'默认约束' AS kind
+        FROM sys.default_constraints dc
+        JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id
+        WHERE dc.parent_object_id = OBJECT_ID(@table)
+        UNION
+        SELECT c.name, cc.name, N'检查约束'
+        FROM sys.check_constraints cc
+        JOIN sys.columns c ON c.object_id = cc.parent_object_id AND c.column_id = cc.parent_column_id
+        WHERE cc.parent_object_id = OBJECT_ID(@table) AND cc.parent_column_id <> 0
+        UNION
+        SELECT c.name, cc.name, N'检查约束'
+        FROM sys.check_constraints cc
+        JOIN sys.sql_expression_dependencies sed
+          ON sed.referencing_id = cc.object_id
+         AND sed.referenced_id = cc.parent_object_id
+         AND sed.referenced_minor_id > 0
+        JOIN sys.columns c ON c.object_id = cc.parent_object_id AND c.column_id = sed.referenced_minor_id
+        WHERE cc.parent_object_id = OBJECT_ID(@table) AND cc.parent_column_id = 0
+        UNION
+        SELECT c.name, fk.name, N'外键'
+        FROM sys.foreign_key_columns fkc
+        JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+        JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.parent_column_id
+        WHERE fkc.parent_object_id = OBJECT_ID(@table)
+        UNION
+        SELECT c.name, fk.name + N'（来自 ' + OBJECT_NAME(fk.parent_object_id) + N'）', N'外键'
+        FROM sys.foreign_key_columns fkc
+        JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+        JOIN sys.columns c ON c.object_id = fkc.referenced_object_id AND c.column_id = fkc.referenced_column_id
+        WHERE fkc.referenced_object_id = OBJECT_ID(@table)
+        UNION
+        SELECT c.name, cc.name, N'计算列'
+        FROM sys.computed_columns cc
+        JOIN sys.sql_expression_dependencies sed
+          ON sed.referencing_id = cc.object_id
+         AND sed.referencing_minor_id = cc.column_id
+         AND sed.referenced_id = cc.object_id
+         AND sed.referenced_minor_id > 0
+        JOIN sys.columns c ON c.object_id = cc.object_id AND c.column_id = sed.referenced_minor_id
+        WHERE cc.object_id = OBJECT_ID(@table) AND c.column_id <> cc.column_id
+        UNION
+        SELECT c.name, OBJECT_NAME(sed.referencing_id), N'架构绑定引用'
+        FROM sys.sql_expression_dependencies sed
+        JOIN sys.sql_modules m ON m.object_id = sed.referencing_id AND m.is_schema_bound = 1
+        JOIN sys.columns c ON c.object_id = sed.referenced_id AND c.column_id = sed.referenced_minor_id
+        WHERE sed.referenced_id = OBJECT_ID(@table) AND sed.referenced_minor_id > 0
+        UNION
+        SELECT c.name, s.name, N'统计信息'
+        FROM sys.stats s
+        JOIN sys.stats_columns sc ON sc.object_id = s.object_id AND sc.stats_id = s.stats_id
+        JOIN sys.columns c ON c.object_id = sc.object_id AND c.column_id = sc.column_id
+        WHERE s.object_id = OBJECT_ID(@table) AND s.user_created = 1
+        """;
+
     /// <summary>量纲探测。只读目录视图与会话属性，不建临时表、不写数据：
     /// 信创生产库常禁 DDL 权限，探测工具不能反过来要求它。</summary>
     const string ProbeSql = """
@@ -109,8 +169,32 @@ public sealed class SqlServerSchemaReader : ISchemaReader
         }
 
         var indexes = await ReadIndexesAsync(connection, table, columns, ct).ConfigureAwait(false);
+        var blockers = await ReadColumnDropBlockersAsync(connection, table, ct).ConfigureAwait(false);
 
-        return new SchemaTable(table, [.. columns]) { Comment = tableComment, Indexes = indexes };
+        return new SchemaTable(table, [.. columns])
+        {
+            Comment = tableComment,
+            Indexes = indexes,
+            ColumnDropBlockers = blockers,
+        };
+    }
+
+    static async Task<IReadOnlyList<SchemaColumnBlocker>> ReadColumnDropBlockersAsync(
+        DbConnection connection,
+        TableInfo table,
+        CancellationToken ct)
+    {
+        var blockers = new List<SchemaColumnBlocker>();
+
+        await using var command = Command(connection, ColumnDropBlockersSql);
+        command.Parameters.Add(Parameter(command, "table", Qualified(table)));
+
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            blockers.Add(new SchemaColumnBlocker(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+
+        return blockers;
     }
 
     /// <summary>索引一趟读两件事：非主键的那几条原样交回，主键那一条的列回写进 SchemaColumn.IsPrimaryKey。

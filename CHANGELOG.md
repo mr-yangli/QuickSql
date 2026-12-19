@@ -8,6 +8,12 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
 > - 分档为 新增 / 变更 / 修复 / 移除；标 **破坏性** 的改动，消费方升级时要动代码。
 > - 版本日期取该版本在 NuGet 上可还原之日，不是提交日。
 
+## 12.1.0 — 2026-12-19
+
+### 新增
+
+- **结构同步支持按开关删列：`SchemaSyncDropColumns`（2026-12-19）**：新增 opt-in 选项 `QuickSqlOrmOptions.SchemaSyncDropColumns`（DI 侧 `QuickSqlOrmBuilder.SchemaSyncDropColumns`，默认 `false`）。① 默认关：库里多出的列照旧只进 `Refused` 并指名出路；`SchemaSyncResult` 新增 `DroppedColumns`（`表.列`），`IsEmpty` 一并计入这一格。② 开了之后：契约未声明的额外列真正 `DROP COLUMN`；覆盖它的普通索引是删列的依赖物，计划层把它排进 `DropIndexes`（**即使 `SchemaSyncDropIndexes` 没开**），执行层固定先发 `DROP INDEX` 再发 `DROP COLUMN`，两格各记一笔；与契约索引同名但列序列不同的撞名索引若正好覆盖被删列，也先删该索引、删列后按契约重建。③ 仍进 `Refused`（要人工）：主键引用的列（含 `IsPrimaryKey` 读不出）、唯一约束引用的列、被库里依赖对象（外键出向/入向、检查与默认约束、计算列/生成列、表达式或部分索引、架构绑定视图/函数、统计信息等）引用的列——读侧新增 `SchemaTable.ColumnDropBlockers` 把它们指名到列；读不回索引清单的家（`SchemaTable.Indexes == null`）不删列。④ 发射侧：`ICodeFirstDialect.TryEmitDropColumn` 默认 `false`，SQL Server、PostgreSQL 血统、MySQL 血统、DuckDB 四家覆写；DuckDB 经新增的 `DuckDbSchemaReader` 只覆写删列依赖那一格（不查 PG 的 `pg_constraint`/`pg_depend`）；`StructureDiff.Build` 先探 `canDropColumn`/`canDropIndex`，写不出那一句的家在计划层进 `NotJudged`，不生成"索引删了列还在"的半套计划。判据：离线方言册 `StructureSyncTests` 新增 15 颗、`TableNamingEmissionTests` 补四家 DROP COLUMN 文本；集成 `StructureSyncPathTests` 新增 4 颗（删列先删索引、库内依赖拒删、无发射口不删、无删索引口不删列）；示例 §14 扩成三台组装根实跑 SQL Server。读数：Release 全解决方案 0 错误（1 条既有 MSB3246）；离线方言册 **1809/0 失败/0 跳过**；SQL Server 集成 `StructureSyncPathTests` **7/7**。
+
 ## 12.0.0 — 2026-12-17
 
 ### 新增

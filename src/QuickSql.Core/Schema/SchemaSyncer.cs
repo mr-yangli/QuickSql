@@ -23,16 +23,20 @@ public sealed class SchemaSyncer
     readonly ConnectionSources _sources;
     readonly bool _diffColumns;
     readonly bool _dropIndexes;
+    readonly bool _dropColumns;
 
     /// <summary>diffColumns 是列级同步那一档（SchemaSyncColumns），关掉时已经在的表一格都不改；
     /// dropIndexes（SchemaSyncDropIndexes）默认关——它与列级同步不是一个风险档：补一列不丢数据，
-    /// 删一条正在被用的索引会当场拖慢查询，只能由调用方显式开，不会因为"开了列级同步"就顺带生效。</summary>
+    /// 删一条正在被用的索引会当场拖慢查询，只能由调用方显式开，不会因为"开了列级同步"就顺带生效。
+    /// dropColumns（SchemaSyncDropColumns）同样默认关：删列会把那一列的数据带走，是另一颗必须显式开的
+    /// 开关；开了之后被普通索引覆盖的额外列会先删索引再删列，唯一约束仍留"要人工"。</summary>
     public SchemaSyncer(
         IDbProvider provider,
         IEntitySchemaRegistry schemas,
         ConnectionSources sources,
         bool diffColumns = true,
-        bool dropIndexes = false)
+        bool dropIndexes = false,
+        bool dropColumns = false)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(schemas);
@@ -43,6 +47,7 @@ public sealed class SchemaSyncer
         _sources = sources;
         _diffColumns = diffColumns;
         _dropIndexes = dropIndexes;
+        _dropColumns = dropColumns;
     }
 
     /// <summary>按策略同步全部已注册实体的表结构。一次调用 = 在册的每座集群各一趟：每张表按它自己声明的
@@ -121,6 +126,7 @@ public sealed class SchemaSyncer
                 AppliedComments = [.. tally.Comments],
                 CreatedIndexes = [.. tally.Indexes],
                 DroppedIndexes = [.. tally.Dropped],
+                DroppedColumns = [.. tally.DroppedColumns],
                 DdlStatements = [.. tally.Sql],
                 NotJudged = [.. tally.NotJudged],
                 Refused = [.. tally.Refused],
@@ -169,6 +175,7 @@ public sealed class SchemaSyncer
             AppliedComments = [.. tally.Comments],
             CreatedIndexes = [.. tally.Indexes],
             DroppedIndexes = [.. tally.Dropped],
+            DroppedColumns = [.. tally.DroppedColumns],
             DdlStatements = [.. tally.Sql],
             NotJudged = [.. tally.NotJudged],
             Refused = [.. tally.Refused],
@@ -178,7 +185,7 @@ public sealed class SchemaSyncer
     }
 
     /// <summary>一张已经在的表：先算计划，再把计划里的每一句发出去。清单里没有的一句都不会发，
-    /// 那几格拒（删列、改主键与自增；删索引要调用方显式开那一档）在计划层就已经挡掉了。
+    /// 那几格拒（默认不删列、改主键与自增；删列与删索引各要调用方显式开自己的开关）在计划层就已经挡掉了。
     /// 收紧 NOT NULL 的那几句要多问库一句（StructurePlan.NullabilityTightenings）：计划层看得见
     /// "契约要它非空而库里允许为空"，看不见"存量行里有没有空值"——那一问只有这一格答得起（它手里有连接）。
     /// 问出"有空值"就把整句 ALTER 留下不发、写进 SkippedNullabilityTightening；答不出（没接探针的家）照发，
@@ -187,7 +194,17 @@ public sealed class SchemaSyncer
     /// 下一趟两句一起发。</summary>
     async Task ApplyAsync(Tally tally, DbConnection connection, EntityContract contract, SchemaTable existing, CancellationToken ct)
     {
-        var plan = StructureDiff.Build(contract, existing, _provider.Schema, _provider.CodeFirst.Identifiers, _dropIndexes);
+        // 计划层先问一句发射侧：写不出删索引/删列那一句的家（TryEmit* 默认 false）在这一格就不排那动作，
+        // 不能计划里排了删索引、执行时删列却只进"判不了"——那会留下"索引没了、列还在"的半套状态。
+        var plan = StructureDiff.Build(
+            contract,
+            existing,
+            _provider.Schema,
+            _provider.CodeFirst.Identifiers,
+            _dropIndexes,
+            _dropColumns,
+            canDropColumn: column => DropColumnText(contract.Table, column) is not null,
+            canDropIndex: index => DropIndexText(contract.Table, index) is not null);
 
         foreach (var note in plan.NotJudged)
             tally.NotJudged.Add($"{contract.Table.Name}：{note}");
@@ -293,6 +310,20 @@ public sealed class SchemaSyncer
                 tally.NotJudged.Add($"{contract.Table.Name}.{index.Name}：这一家写不出删索引那一句，那条索引留在库里");
         }
 
+        // 删列排在删索引之后、补列与改列之前：索引还在时 DROP COLUMN 会被库拒（SQL Server / PG 都会
+        // 报那一列正被索引引用），所以覆盖被删列的那几条普通索引已由计划层排进 DropIndexes 先发；
+        // 唯一约束引用的列在计划层就拒了，走不到这里。删列也顺在"补列/改列"之前，避免同一张表上
+        // 这一趟既删又改时先动一个马上要消失的列。
+        foreach (var column in plan.DropColumns)
+        {
+            var sql = DropColumnText(contract.Table, column);
+
+            if (sql is not null)
+                items.Add(new Statement(sql, ChangeKind.DropColumn, $"{contract.Table.Name}.{column.Name}"));
+            else
+                tally.NotJudged.Add($"{contract.Table.Name}.{column.Name}：这一家写不出删列那一句，那一列留在库里");
+        }
+
         foreach (var column in plan.AddColumns)
             items.Add(new Statement(Emit(w => _provider.CodeFirst.EmitAddColumn(w, contract.Table, column)),
                 ChangeKind.AddColumn, $"{contract.Table.Name}.{column.ColumnName}"));
@@ -359,6 +390,9 @@ public sealed class SchemaSyncer
 
     string? DropIndexText(TableInfo table, SchemaIndex index)
         => EmitTry(w => _provider.CodeFirst.TryEmitDropIndex(w, table, index));
+
+    string? DropColumnText(TableInfo table, SchemaColumn column)
+        => EmitTry(w => _provider.CodeFirst.TryEmitDropColumn(w, table, column));
 
     string? EmitTry(Func<SqlWriter, bool> emit)
     {
@@ -559,6 +593,7 @@ enum ChangeKind
     TableComment,
     CreateIndex,
     DropIndex,
+    DropColumn,
 }
 
 /// <summary>一趟同步的八份点名清单。内部类型，因为它只活在这一格里：两档策略共用一个累加点（Record），
@@ -571,6 +606,7 @@ sealed class Tally
     public List<string> Comments { get; } = [];
     public List<string> Indexes { get; } = [];
     public List<string> Dropped { get; } = [];
+    public List<string> DroppedColumns { get; } = [];
     public List<string> NotJudged { get; } = [];
     public List<string> Refused { get; } = [];
     public List<string> SkippedTightenings { get; } = [];
@@ -612,6 +648,9 @@ sealed class Tally
             case ChangeKind.DropIndex:
                 Dropped.Add(statement.Name);
                 break;
+            case ChangeKind.DropColumn:
+                DroppedColumns.Add(statement.Name);
+                break;
         }
     }
 }
@@ -640,9 +679,15 @@ public sealed record SchemaSyncResult(
 
     /// <summary>这一趟 DROP 掉的索引，逐项写「表.索引名」，名字是库里读回来的那一个。
     /// 这一格在默认配置下永远是空的：删索引要 SchemaSyncDropIndexes 显式开，而唯一约束即便开了也不在这里
-    /// （它进 Refused，因为 DROP INDEX 删不动约束）。非空就是"库里现在少了几条索引"——
+    /// （它进 Refused，因为 DROP INDEX 删不动约束）。开了 SchemaSyncDropColumns 后，被删列覆盖的普通索引
+    /// 也会在这里出现（它排在对应列的 DROP COLUMN 之前发）。非空就是"库里现在少了几条索引"——
     /// 那些查询从这一刻起走全表扫，这一格要有人看。</summary>
     public IReadOnlyList<string> DroppedIndexes { get; init; } = [];
+
+    /// <summary>这一趟 DROP 掉的列，逐项写「表.列」，名字是库里读回来的那一列。默认配置下永远是空的：
+    /// 删列要 SchemaSyncDropColumns 显式开（删列会把那一列的数据一起带走，不可回滚），被唯一约束或主键
+    /// 引用的列即便开了也进 Refused。非空就是"库里现在少了一列及其数据"——这一格要有人看。</summary>
+    public IReadOnlyList<string> DroppedColumns { get; init; } = [];
 
     /// <summary>这一趟的 DDL 原文，逐句一条，顺序 = 发送顺序。Execute 档里它是"真发过的那几句"
     /// （Ddl 在那一档是空串，而 DDL 又不经过 Aop.Executing 那条日志钩子——同步自己连的是另一条连接，
@@ -654,15 +699,16 @@ public sealed record SchemaSyncResult(
     /// 家家在补齐读侧之前各有一串这样的名字，一句"同步完成"盖不住它们。</summary>
     public IReadOnlyList<string> NotJudged { get; init; } = [];
 
-    /// <summary>读得出而故意不发的那几格（删列、改主键与自增、DROP 索引），逐条指名并给出路。
+    /// <summary>读得出而故意不发的那几格（默认不删列、改主键与自增、DROP 索引），逐条指名并给出路。
     /// 与 NotJudged 的分工见 StructurePlan。</summary>
     public IReadOnlyList<string> Refused { get; init; } = [];
 
-    /// <summary>这一趟一个字节都没发。只看五份动作清单、不看两份话单：判不了与要人工是那几档本来就
+    /// <summary>这一趟一个字节都没发。只数动作清单、不看两份话单：判不了与要人工是那几档本来就
     /// 发不出东西的格，把它们算进"有变化"会让幂等裁判永远红。</summary>
     public bool IsEmpty
         => CreatedTables.Count == 0 && AddedColumns.Count == 0 && AlteredColumns.Count == 0
-           && AppliedComments.Count == 0 && CreatedIndexes.Count == 0 && DroppedIndexes.Count == 0;
+           && AppliedComments.Count == 0 && CreatedIndexes.Count == 0 && DroppedIndexes.Count == 0
+           && DroppedColumns.Count == 0;
 
     /// <summary>被这一趟跳过的分表模板，每项写着模板名、分片档与分片键列。跳过不是漏掉：
     /// 整库同步拿不到"要建哪几段"的范围，而默认建全部片是一张日档表上凭空造几千张——范围由

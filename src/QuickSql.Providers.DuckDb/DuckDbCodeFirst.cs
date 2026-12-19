@@ -157,6 +157,17 @@ public class DuckDbCodeFirst(DuckDbTypes types) : ICodeFirstDialect
         return true;
     }
 
+    /// <summary>删库里读回来的那一列：与血统同形的 ALTER TABLE … DROP COLUMN，表名带模式限定。
+    /// 引用这一列的普通索引已由计划层排进 DropIndexes 先发；唯一约束与主键引用的列在计划层就拒了。</summary>
+    public bool TryEmitDropColumn(SqlWriter writer, TableInfo table, SchemaColumn column)
+    {
+        writer.Append("ALTER TABLE ");
+        EmitTable(writer, table);
+        writer.Append(" DROP COLUMN ").Append(Identifiers.Quote(column.Name));
+
+        return true;
+    }
+
     string Definition(TableInfo table, ColumnContract column)
     {
         var writer = new SqlWriter(new(), '@');

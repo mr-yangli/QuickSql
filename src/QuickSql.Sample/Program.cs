@@ -57,8 +57,9 @@ foreach (var t in syncResult.CreatedTables)
 // 本示例跑在 SQLite 上：那一家没有列注释也没有表注释这一档，所以 Customers 上写的两句备注落进"判不了"，
 // 而不是被静默丢掉。换 SQL Server 跑同一段代码，这两句会真的写进 sys.extended_properties。
 // 库里"多出来"的东西一律只进那两份话单：多一列不删（会带走数据），多一条索引也不删——
-// 删索引要 SchemaSyncDropIndexes 显式开，它默认关，所以这一行的最后一格在这里恒为 0。
-Console.WriteLine($"补列 {syncResult.AddedColumns.Count} ∶ 改列 {syncResult.AlteredColumns.Count} ∶ 备注 {syncResult.AppliedComments.Count} ∶ 建索引 {syncResult.CreatedIndexes.Count} ∶ 删索引 {syncResult.DroppedIndexes.Count}");
+// 删索引要 SchemaSyncDropIndexes 显式开、删列要 SchemaSyncDropColumns 显式开，两颗都默认关，
+// 所以这一行的最后两格在这里恒为 0。
+Console.WriteLine($"补列 {syncResult.AddedColumns.Count} ∶ 改列 {syncResult.AlteredColumns.Count} ∶ 备注 {syncResult.AppliedComments.Count} ∶ 建索引 {syncResult.CreatedIndexes.Count} ∶ 删索引 {syncResult.DroppedIndexes.Count} ∶ 删列 {syncResult.DroppedColumns.Count}");
 
 foreach (var line in syncResult.NotJudged)
     Console.WriteLine($"  判不了：{line}");
@@ -980,9 +981,9 @@ foreach (var line in ddl.Replace("\r\n", "\n").Split('\n'))
 //    · 没有"库里现有哪些库、哪些片"的反查口：在册清单读得出（上面那句 ClusterNames），
 //      库里的现状读不出 —— 所以建片仍然要业务给范围，分库仍然要启动期给全清单。
 
-// ── 14. 库里多出来的那条索引：另一颗开关（SQL Server；没给连接串就整段跳过） ─
+// ── 14. 库里多出来的索引与列：两颗 opt-in 开关（SQL Server；没给连接串就整段跳过） ─
 Console.WriteLine();
-Console.WriteLine("═══ 14. SchemaSyncDropIndexes：库里多出来的那条索引（SQL Server） ═══");
+Console.WriteLine("═══ 14. SchemaSyncDropIndexes / SchemaSyncDropColumns：库里多出来的索引与列（SQL Server） ═══");
 Console.WriteLine();
 
 // 为什么这一段要换一家库：§2 那一行末尾的「删索引」在 SQLite 上恒为 0，那不是开关没生效，
@@ -1003,17 +1004,20 @@ else
     // 运行期解析，而不是直接 new SqlClientFactory()——绕开清单就等于绕开这里要示范的那条链。
     var mssqlProvider = new SqlServerProvider(new DriverRegistry().Factory(SqlServerProvider.DriverKey));
 
-    // 同一份输入开成两台，而不是中途改一颗开关：那些选项是 init-only，用法上就是"启动期定死"。
-    var asUsual = MssqlOrm(mssqlProvider, mssql, false);
-    var optedIn = MssqlOrm(mssqlProvider, mssql, true);
+    // 同一份输入开成三台，而不是中途改一颗开关：那些选项是 init-only，用法上就是"启动期定死"。
+    var asUsual = MssqlOrm(mssqlProvider, mssql, dropIndexes: false);
+    var columnOptIn = MssqlOrm(mssqlProvider, mssql, dropIndexes: false, dropColumns: true);
+    var optedIn = MssqlOrm(mssqlProvider, mssql, dropIndexes: true);
 
     // 契约是惰性登记的：实体第一次被碰到才进在册清单，而整库同步只认在册的那几张。
     _ = asUsual.Select<SyncProbe>();
+    _ = columnOptIn.Select<SyncProbe>();
     _ = optedIn.Select<SyncProbe>();
 
     // ① 旧形状是<em>裸 T-SQL 摆出来的</em>，不是让库自己建出来的 —— 这一格的裁判是"库里多出来"这件事，
     //    而那件事只有靠手工摆才能摆出来。三处对不上契约（Tag 短一截、Amount 的整数位少、两句注释都没有），
-    //    另外库里多出契约不认识的三样：一列 Legacy、一条建在它上面的索引、一条唯一约束。
+    //    另外库里多出契约不认识的三样：一列 Legacy、一条建在它上面的索引、一条唯一约束；
+    //    再加一列 Scratch 与它上面的一条普通索引（删列那一格要的是"有索引先删索引再删列"的靶子）。
     await asUsual.Ado.ExecuteBatchAsync(
     [
         "DROP TABLE IF EXISTS [QuickSqlSampleProbe]",
@@ -1022,15 +1026,18 @@ else
             [Id] int NOT NULL IDENTITY(1,1) PRIMARY KEY,
             [Tag] nvarchar(16) NULL,
             [Amount] decimal(10, 2) NOT NULL,
-            [Legacy] nvarchar(32) NULL
+            [Legacy] nvarchar(32) NULL,
+            [Scratch] nvarchar(16) NULL
         )
         """,
         "CREATE INDEX [IX_QuickSqlSampleProbe_Legacy] ON [QuickSqlSampleProbe] ([Legacy])",
         "ALTER TABLE [QuickSqlSampleProbe] ADD CONSTRAINT [UQ_QuickSqlSampleProbe_Legacy] UNIQUE ([Legacy])",
-        "INSERT INTO [QuickSqlSampleProbe] ([Tag], [Amount], [Legacy]) VALUES (N'留着', 1.25, N'旧数据')",
+        "CREATE INDEX [IX_QuickSqlSampleProbe_Scratch] ON [QuickSqlSampleProbe] ([Scratch])",
+        "INSERT INTO [QuickSqlSampleProbe] ([Tag], [Amount], [Legacy], [Scratch]) VALUES (N'留着', 1.25, N'旧数据', N'待删')",
     ]);
 
     const string Extra = "IX_QuickSqlSampleProbe_Legacy";
+    const string ExtraScratch = "IX_QuickSqlSampleProbe_Scratch";
     const string Constraint = "UQ_QuickSqlSampleProbe_Legacy";
     const string Declared = "IX_QuickSqlSampleProbe_Tag";
 
@@ -1045,8 +1052,25 @@ else
     Console.WriteLine($"    目录里那条还在吗：{(await IndexExists(asUsual, Extra) ? "在" : "不在")}" +
                       $" ∶ 契约上那条建出来了吗：{(await IndexExists(asUsual, Declared) ? "在" : "不在")}");
 
-    // ③ 开了那一档：同一张表、同一份契约，只多那一颗开关。于是那条索引真的从目录里消失了，
-    //    而<em>唯一约束不跟着消失</em>（T-SQL 上 DROP INDEX 删不动约束，要拆得走 ALTER TABLE … DROP CONSTRAINT），
+    // ③ 只开删列那一档（SchemaSyncDropColumns = true，SchemaSyncDropIndexes 仍关）：Scratch 列被删，
+    //    而覆盖它的普通索引即使索引开关没开也由删列这一档带掉——且<b>先 DROP INDEX 再 DROP COLUMN</b>
+    //    （索引还在时删列会撞库）。唯一约束引用的 Legacy 列不动，Legacy 上那条索引也不动（列没删，
+    //    索引开关没开），唯一约束本身仍要人工。
+    var columnPass = await columnOptIn.SyncStructureAsync();
+    var statements = columnPass.DdlStatements.ToList();
+    var dropIndexAt = statements.FindIndex(s => s.Contains("DROP INDEX", StringComparison.Ordinal));
+    var dropColumnAt = statements.FindIndex(s => s.Contains("DROP COLUMN", StringComparison.Ordinal));
+
+    Console.WriteLine($"  开 SchemaSyncDropColumns（{SyncCounts(columnPass)}）∶ 删掉的列 ∶ {string.Join("、", columnPass.DroppedColumns)}" +
+                      $" ∶ 顺带先删的索引 ∶ {string.Join("、", columnPass.DroppedIndexes)}");
+    Console.WriteLine($"    DDL 顺序：DROP INDEX 在 #{dropIndexAt}、DROP COLUMN 在 #{dropColumnAt}（索引先走）" +
+                      $" ∶ Scratch 列{(await ColumnExists(columnOptIn, "Scratch") ? "还在" : "没了")}" +
+                      $" ∶ Scratch 上那条索引{(await IndexExists(columnOptIn, ExtraScratch) ? "还在" : "没了")}" +
+                      $" ∶ 约束上的 Legacy 列{(await ColumnExists(columnOptIn, "Legacy") ? "还在（唯一约束引用，要人工）" : "没了")}" +
+                      $" ∶ 契约上那条索引{(await IndexExists(columnOptIn, Declared) ? "在" : "不在")}");
+
+    // ④ 开了删索引那一档（删列仍关）：同一张表、同一份契约，只多那一颗开关。于是那条索引真的从目录里
+    //    消失了，而<em>唯一约束不跟着消失</em>（T-SQL 上 DROP INDEX 删不动约束，要拆得走 ALTER TABLE … DROP CONSTRAINT），
     //    Legacy 那一列与它的值也一根手指都没碰——这一格顺带证的是"删索引不顺手把列带走"。
     var dropPass = await optedIn.SyncStructureAsync();
 
@@ -1060,7 +1084,7 @@ else
 
     Console.WriteLine($"    那一列与它的值：{surviving} 行 Legacy=旧数据 还在 ∶ 要人工从 {firstPass.Refused.Count} 条剩 {dropPass.Refused.Count} 条（列与约束那两条永久留着）");
 
-    // ④ 同一颗开关下第二趟零动作——"库里多出一条索引"这件事已经不存在了。
+    // ⑤ 同一颗开关下第二趟零动作——"库里多出一条索引"这件事已经不存在了。
     //    这一格钉的是下一版不会在每次同步里把同一颗索引删了又建、建了又删。
     var thirdPass = await optedIn.SyncStructureAsync();
 
@@ -1439,7 +1463,7 @@ static (int Total, int Flagged, int BulkStamps) TicketFacts(string file)
     return (reader.GetInt32(0), Convert.ToInt32(reader.GetValue(1)), reader.GetInt32(2));
 }
 
-// ── §14 的那台 SQL Server：连接串、组装、目录那三颗口子 ────────────────────
+// ── §14 的那三台 SQL Server：连接串、组装、目录那三颗口子 ────────────────────
 
 // 示例自己那一颗环境变量优先，其次复用集成测试那一份本机凭据文件（含密码，不入库）。
 // 两处都没有就返回 null，由调用方整段跳过 —— 这一格不退回某个"肯定连得上"的默认实例。
@@ -1463,9 +1487,9 @@ static string? MssqlConnectionString()
     return null;
 }
 
-// §14 那两台的组装：同一份输入只差那颗 opt-in 的开关。ForceSchemaSync 是因为示例不在 Development
+// §14 那三台的组装：同一份输入只差那两颗 opt-in 的开关。ForceSchemaSync 是因为示例不在 Development
 // 环境下跑，而发 DDL 就是那一格要的示范 —— 真实应用里这一颗该由环境给。
-static QuickSqlOrm MssqlOrm(IDbProvider provider, string connectionString, bool dropIndexes)
+static QuickSqlOrm MssqlOrm(IDbProvider provider, string connectionString, bool dropIndexes, bool dropColumns = false)
     => new(new QuickSqlOrmOptions
     {
         Provider = provider,
@@ -1473,7 +1497,17 @@ static QuickSqlOrm MssqlOrm(IDbProvider provider, string connectionString, bool 
         SchemaSync = SchemaSyncPolicy.Execute,
         ForceSchemaSync = true,
         SchemaSyncDropIndexes = dropIndexes,
+        SchemaSyncDropColumns = dropColumns,
     });
+
+static async Task<bool> ColumnExists(QuickSqlOrm target, string column)
+{
+    var found = await target.Ado.ExecuteScalarAsync(
+        "SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID(@table) AND name = @column",
+        new { table = "QuickSqlSampleProbe", column });
+
+    return Convert.ToInt32(found) > 0;
+}
 
 // 问<em>目录</em>而不是问返回值：「我发过 DROP INDEX」与「那条索引现在不在 sys.indexes 里」是两件事，
 // 而 §14 那两格要的正是后者。type IN (1,2) = 簇索引与非簇索引，hypothetical 那种统计用的不算。
@@ -1487,4 +1521,4 @@ static async Task<bool> IndexExists(QuickSqlOrm target, string index)
 }
 
 static string SyncCounts(QuickSql.Core.Schema.SchemaSyncResult result)
-    => $"补列 {result.AddedColumns.Count} ∶ 改列 {result.AlteredColumns.Count} ∶ 备注 {result.AppliedComments.Count} ∶ 建索引 {result.CreatedIndexes.Count} ∶ 删索引 {result.DroppedIndexes.Count}";
+    => $"补列 {result.AddedColumns.Count} ∶ 改列 {result.AlteredColumns.Count} ∶ 备注 {result.AppliedComments.Count} ∶ 建索引 {result.CreatedIndexes.Count} ∶ 删索引 {result.DroppedIndexes.Count} ∶ 删列 {result.DroppedColumns.Count}";
