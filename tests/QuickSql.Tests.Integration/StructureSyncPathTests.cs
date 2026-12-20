@@ -593,7 +593,9 @@ public sealed class StructureSyncPathTests
     /// <summary>被库里依赖对象引用的额外列：<c>SchemaSyncDropColumns</c> 开着也不删——
     /// 这些对象不是 <c>DROP INDEX</c> 删得掉的普通索引（或读侧刻意没当普通索引交回），
     /// 删列前要先人工拆掉。三家各摆本家真正会挡 <c>DROP COLUMN</c> 的依赖并问目录：
-    /// SQL Server 默认约束 + 外键，MySQL 函数索引 + CHECK 约束，PG 表达式索引 + CHECK 约束 + 视图。
+    /// SQL Server 默认约束 + 外键 + 非行存列存索引，MySQL 函数索引 + CHECK 约束 + 生成列，
+    /// PG 表达式索引 + CHECK 约束 + 视图 + 生成列 + 行级安全策略 + 按列触发器。
+    /// 分区键/继承列与 SQL Server 时态系统生成列各在下面两颗用例里。
     /// 计划层的 <c>Refused</c> 必须点名到具体对象，且那一列仍在目录里。</summary>
     [Fact]
     public void An_extra_column_with_a_database_dependency_is_refused_even_when_column_drop_is_on()
@@ -605,7 +607,10 @@ public sealed class StructureSyncPathTests
         Database.Ready();
 
         if (Database.Family == Database.Target.PostgreSql)
+        {
             Database.Execute("DROP VIEW IF EXISTS \"public\".\"v_QuickSqlShapeProbe_Legacy\"");
+            Database.Execute("DROP FUNCTION IF EXISTS \"public\".\"f_QuickSqlShapeProbe_Legacy\"() CASCADE");
+        }
 
         BuildOldShape();
 
@@ -616,15 +621,22 @@ public sealed class StructureSyncPathTests
             Database.Execute($"""CREATE INDEX "IX_QuickSqlShapeProbe_Func" ON {Table} ((lower("Legacy")))""");
             Database.Execute($"""ALTER TABLE {Table} ADD CONSTRAINT "CK_QuickSqlShapeProbe_Legacy" CHECK (length("Legacy") < 100)""");
             Database.Execute($"""CREATE VIEW "public"."v_QuickSqlShapeProbe_Legacy" AS SELECT "Legacy" FROM {Table}""");
+            Database.Execute($"""ALTER TABLE {Table} ADD COLUMN "g" int GENERATED ALWAYS AS (length("Legacy")) STORED""");
+            Database.Execute($"""ALTER TABLE {Table} ENABLE ROW LEVEL SECURITY""");
+            Database.Execute($"""CREATE POLICY "p_QuickSqlShapeProbe_Legacy" ON {Table} USING ("Legacy" IS NOT NULL)""");
+            Database.Execute($"""CREATE FUNCTION "public"."f_QuickSqlShapeProbe_Legacy"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$""");
+            Database.Execute($"""CREATE TRIGGER "tr_QuickSqlShapeProbe_Legacy" BEFORE UPDATE OF "Legacy" ON {Table} FOR EACH ROW EXECUTE FUNCTION "public"."f_QuickSqlShapeProbe_Legacy"()""");
 
-            expected = ["IX_QuickSqlShapeProbe_Func", "CK_QuickSqlShapeProbe_Legacy", "v_QuickSqlShapeProbe_Legacy"];
+            expected = ["IX_QuickSqlShapeProbe_Func", "CK_QuickSqlShapeProbe_Legacy", "v_QuickSqlShapeProbe_Legacy",
+                        "g", "p_QuickSqlShapeProbe_Legacy", "tr_QuickSqlShapeProbe_Legacy"];
         }
         else if (Database.MySqlFamily)
         {
             Database.Execute($"CREATE INDEX `IX_QuickSqlShapeProbe_Func` ON {Table} ((LENGTH(`Legacy`)))");
             Database.Execute($"ALTER TABLE {Table} ADD CONSTRAINT `CK_QuickSqlShapeProbe_Legacy` CHECK (CHAR_LENGTH(`Legacy`) < 100)");
+            Database.Execute($"ALTER TABLE {Table} ADD COLUMN `g` BIGINT GENERATED ALWAYS AS (CHAR_LENGTH(`Legacy`)) STORED");
 
-            expected = ["IX_QuickSqlShapeProbe_Func", "CK_QuickSqlShapeProbe_Legacy"];
+            expected = ["IX_QuickSqlShapeProbe_Func", "CK_QuickSqlShapeProbe_Legacy", "g"];
         }
         else
         {
@@ -633,13 +645,15 @@ public sealed class StructureSyncPathTests
             Database.Execute("INSERT INTO [dbo].[QuickSqlShapeProbeRef] ([Legacy]) VALUES (N'留着')");
             Database.Execute($"ALTER TABLE {Table} ADD CONSTRAINT [DF_QuickSqlShapeProbe_Legacy] DEFAULT (N'x') FOR [Legacy]");
             Database.Execute($"ALTER TABLE {Table} ADD CONSTRAINT [FK_QuickSqlShapeProbe_Legacy] FOREIGN KEY ([Legacy]) REFERENCES [dbo].[QuickSqlShapeProbeRef] ([Legacy])");
+            Database.Execute($"CREATE NONCLUSTERED COLUMNSTORE INDEX [NCCI_QuickSqlShapeProbe_Legacy] ON {Table} ([Legacy])");
 
-            expected = ["DF_QuickSqlShapeProbe_Legacy", "FK_QuickSqlShapeProbe_Legacy"];
+            expected = ["DF_QuickSqlShapeProbe_Legacy", "FK_QuickSqlShapeProbe_Legacy", "NCCI_QuickSqlShapeProbe_Legacy"];
         }
 
         var result = Probe(dropColumns: true).SyncStructure();
 
-        Assert.Empty(result.DroppedColumns);
+        // 生成列 g 自己也是契约外的普通额外列，允许被删；被依赖挡住的 Legacy 不能删。
+        Assert.DoesNotContain(result.DroppedColumns, c => c.Contains("Legacy", StringComparison.Ordinal));
         Assert.Contains(result.Refused, r => r.Contains("Legacy", StringComparison.Ordinal)
             && expected.All(name => r.Contains(name, StringComparison.Ordinal)));
         Assert.Contains("Legacy", Database.Columns("dbo.QuickSqlShapeProbe").Select(r => r["name"]));
@@ -647,9 +661,158 @@ public sealed class StructureSyncPathTests
         // 依赖物还在，但上一趟其余该同步的仍同步了（拒的是这一列，不是整张表）——这一列与它的值留在原地。
         Assert.Equal("留着", SurvivingRow()["Legacy"]);
 
-        // PG 的视图挂在表上会挡住别的用例 DROP TABLE；本用例自己摆的自己收。
+        // PG 的视图与触发器函数挂在表上会挡住别的用例 DROP TABLE；本用例自己摆的自己收。
         if (Database.Family == Database.Target.PostgreSql)
+        {
             Database.Execute("DROP VIEW IF EXISTS \"public\".\"v_QuickSqlShapeProbe_Legacy\"");
+            Database.Execute("DROP FUNCTION IF EXISTS \"public\".\"f_QuickSqlShapeProbe_Legacy\"() CASCADE");
+        }
+    }
+
+    /// <summary>分区键列也是删列的硬依赖：PG 以 42P16、MySQL 以 3855、SQL Server 以 5074 拒，
+    /// 且都不走普通索引清单。三家各摆一张以 <c>Legacy</c> 为分区键的空表（没有主键，避免主键那一条
+    /// 先挡住而测不到分区键这一支），开删列开关跑一趟：计划层必须把 <c>Legacy</c> 拒在 <c>Refused</c>
+    /// 并点名分区键/分区列，不能发出去撞库。PG 另补一颗分区叶表：叶表的列是继承列（42P16），
+    /// 自己不在 pg_partitioned_table 里，靠继承列那一支兜住。</summary>
+    [Fact]
+    public void An_extra_column_that_is_the_partition_key_is_refused()
+    {
+        SkipUnlessArrangedHere();
+        Assert.SkipWhen(Database.Family is not (Database.Target.PostgreSql or Database.Target.MySql or Database.Target.SqlServer),
+            "分区键依赖只在 PG / MySQL / SQL Server 三家摆得出，且三家的 blocker 查询都在本笔里验证");
+
+        Database.Ready();
+
+        if (Database.Family == Database.Target.SqlServer)
+        {
+            Database.Execute($"IF OBJECT_ID(N'{Table}', N'U') IS NOT NULL DROP TABLE {Table}");
+            Database.Execute("IF EXISTS (SELECT 1 FROM sys.partition_schemes WHERE name = N'QuickSqlShapeProbePS') DROP PARTITION SCHEME [QuickSqlShapeProbePS]");
+            Database.Execute("IF EXISTS (SELECT 1 FROM sys.partition_functions WHERE name = N'QuickSqlShapeProbePF') DROP PARTITION FUNCTION [QuickSqlShapeProbePF]");
+            Database.Execute("CREATE PARTITION FUNCTION [QuickSqlShapeProbePF] (int) AS RANGE LEFT FOR VALUES (10, 20)");
+            Database.Execute("CREATE PARTITION SCHEME [QuickSqlShapeProbePS] AS PARTITION [QuickSqlShapeProbePF] ALL TO ([PRIMARY])");
+            Database.Execute($"""
+                CREATE TABLE {Table}(
+                    [Id] int IDENTITY(1,1) NOT NULL,
+                    [Title] nvarchar(64) NULL,
+                    [Amount] decimal(18,2) NOT NULL,
+                    [PaidAt] datetime2(3) NOT NULL,
+                    [Legacy] int NULL)
+                ON [QuickSqlShapeProbePS]([Legacy])
+                """);
+        }
+        else if (Database.Family == Database.Target.PostgreSql)
+        {
+            Database.Execute($"DROP TABLE IF EXISTS {Table}");
+            Database.Execute($"""
+                CREATE TABLE {Table}(
+                    "Id" integer GENERATED BY DEFAULT AS IDENTITY NOT NULL,
+                    "Title" varchar(64) NULL,
+                    "Amount" numeric(18,2) NOT NULL,
+                    "PaidAt" timestamp(3) NOT NULL,
+                    "Legacy" varchar(10) NULL)
+                PARTITION BY RANGE ("Legacy")
+                """);
+        }
+        else
+        {
+            Database.Execute($"DROP TABLE IF EXISTS {Table}");
+            // 不要 AUTO_INCREMENT：MySQL 要求自增列必须是键，而这里刻意不设主键/唯一键，
+            // 否则主键那一条会先于分区键把 Legacy 拒掉，测不到分区键这一支。
+            Database.Execute($"""
+                CREATE TABLE {Table}(
+                    `Id` INT NOT NULL,
+                    `Title` VARCHAR(64) NULL,
+                    `Amount` DECIMAL(18,2) NOT NULL,
+                    `PaidAt` DATETIME(3) NOT NULL,
+                    `Legacy` INT NULL)
+                ENGINE = InnoDB DEFAULT CHARSET = utf8mb4
+                PARTITION BY HASH (`Legacy`) PARTITIONS 2
+                """);
+        }
+
+        var kind = Database.Family == Database.Target.SqlServer ? "分区列" : "分区键";
+        var result = Probe(dropColumns: true).SyncStructure();
+
+        Assert.Empty(result.DroppedColumns);
+        Assert.Contains(result.Refused, r => r.Contains("Legacy", StringComparison.Ordinal) && r.Contains(kind, StringComparison.Ordinal));
+        Assert.Contains("Legacy", Database.Columns("dbo.QuickSqlShapeProbe").Select(r => r["name"]));
+
+        Database.Execute($"DROP TABLE IF EXISTS {Table}");
+
+        if (Database.Family == Database.Target.SqlServer)
+        {
+            Database.Execute("DROP PARTITION SCHEME [QuickSqlShapeProbePS]");
+            Database.Execute("DROP PARTITION FUNCTION [QuickSqlShapeProbePF]");
+        }
+        else if (Database.Family == Database.Target.PostgreSql)
+        {
+            Database.Execute("DROP TABLE IF EXISTS \"public\".\"QuickSqlShapeProbeParent\"");
+            Database.Execute($"""
+                CREATE TABLE "public"."QuickSqlShapeProbeParent"(
+                    "Id" integer GENERATED BY DEFAULT AS IDENTITY NOT NULL,
+                    "Title" varchar(32) NULL,
+                    "Amount" numeric(18,4) NOT NULL,
+                    "PaidAt" timestamp(3) NULL,
+                    "Note" varchar(40) NULL,
+                    "Legacy" varchar(10) NULL)
+                PARTITION BY RANGE ("Legacy")
+                """);
+            Database.Execute($"""
+                CREATE TABLE {Table} PARTITION OF "public"."QuickSqlShapeProbeParent" FOR VALUES FROM ('a') TO ('z')
+                """);
+
+            var inherited = Probe(dropColumns: true).SyncStructure();
+
+            Assert.Empty(inherited.DroppedColumns);
+            Assert.Contains(inherited.Refused, r => r.Contains("Legacy", StringComparison.Ordinal) && r.Contains("继承列", StringComparison.Ordinal));
+            Assert.Contains("Legacy", Database.Columns("dbo.QuickSqlShapeProbe").Select(r => r["name"]));
+
+            Database.Execute($"DROP TABLE IF EXISTS {Table}");
+            Database.Execute("DROP TABLE IF EXISTS \"public\".\"QuickSqlShapeProbeParent\"");
+        }
+    }
+
+    /// <summary>SQL Server 时态表的系统生成列（<c>GENERATED ALWAYS AS ROW START/END</c>）删不了：
+    /// 历史表上的索引依赖让库报 5074；读侧在 2016+ 按 <c>generated_always_type</c> 把它们指名到列，
+    /// 开删列开关也只能进 <c>Refused</c>。表摆成契约那一形，只有周期列是额外列，免得别的改列干扰。</summary>
+    [Fact]
+    public void An_extra_temporal_period_column_is_refused()
+    {
+        SkipUnlessArrangedHere();
+        Assert.SkipWhen(Database.Family != Database.Target.SqlServer, "时态表只有 SQL Server 摆得出");
+
+        Database.Ready();
+
+        const string History = "[dbo].[QuickSqlShapeProbeHistory]";
+        Database.Execute($"IF OBJECT_ID(N'{Table}', N'U') IS NOT NULL AND OBJECTPROPERTY(OBJECT_ID(N'{Table}'), N'TableTemporalType') = 2 EXEC(N'ALTER TABLE {Table} SET (SYSTEM_VERSIONING = OFF)')");
+        Database.Execute($"IF OBJECT_ID(N'{Table}', N'U') IS NOT NULL DROP TABLE {Table}");
+        Database.Execute($"IF OBJECT_ID(N'{History}', N'U') IS NOT NULL DROP TABLE {History}");
+        Database.Execute($"""
+            CREATE TABLE {Table}(
+                [Id] int IDENTITY(1,1) NOT NULL,
+                [Title] nvarchar(32) NULL,
+                [Amount] decimal(18,4) NOT NULL,
+                [PaidAt] datetime2(3) NULL,
+                [Note] nvarchar(40) NULL,
+                [sys_start] datetime2 GENERATED ALWAYS AS ROW START NOT NULL,
+                [sys_end] datetime2 GENERATED ALWAYS AS ROW END NOT NULL,
+                PERIOD FOR SYSTEM_TIME ([sys_start], [sys_end]),
+                CONSTRAINT [PK_QuickSqlShapeProbe] PRIMARY KEY CLUSTERED ([Id]))
+            WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = {History}))
+            """);
+
+        var result = Probe(dropColumns: true).SyncStructure();
+
+        Assert.Empty(result.DroppedColumns);
+        foreach (var period in new[] { "sys_start", "sys_end" })
+        {
+            Assert.Contains(result.Refused, r => r.Contains(period, StringComparison.Ordinal) && r.Contains("系统生成列", StringComparison.Ordinal));
+            Assert.Contains(period, Database.Columns("dbo.QuickSqlShapeProbe").Select(r => r["name"]));
+        }
+
+        Database.Execute($"ALTER TABLE {Table} SET (SYSTEM_VERSIONING = OFF)");
+        Database.Execute($"DROP TABLE IF EXISTS {History}");
+        Database.Execute($"DROP TABLE IF EXISTS {Table}");
     }
 
     /// <summary>发射侧写不出 <c>DROP COLUMN</c> 时<b>不能先删掉覆盖它的索引</b>：那会留下

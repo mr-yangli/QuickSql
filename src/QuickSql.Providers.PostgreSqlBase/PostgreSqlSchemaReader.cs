@@ -1,5 +1,6 @@
 using QuickSql.Metadata;
 using System.Data.Common;
+using System.Text;
 
 namespace QuickSql.Providers.PostgreSqlBase;
 
@@ -62,7 +63,16 @@ public class PostgreSqlSchemaReader : ISchemaReader
     /// ③ 检查约束经 pg_depend 的列级依赖（老版本目录里 conkey 可能为空）；
     /// ④ 表达式索引与部分索引（indexprs/indpred 非空）经由 pg_depend 对列的反向依赖——
     /// 它们进不了普通索引清单（表达式那格的 indkey 是 0），但删列时库会连带删掉它们或拒绝；
-    /// ⑤ 视图/规则经由 pg_rewrite 的 pg_depend 依赖；⑥ 生成列经 pg_depend 的列级依赖。
+    /// ⑤ 视图/物化视图/规则经由 pg_rewrite 的 pg_depend 依赖；
+    /// ⑥ 生成列：生成表达式落在 pg_attrdef，pg_depend 把那一行指向被引用的基础列（实测 PG 18.6：
+    /// pg_class 那一支并不出这一行）；旧版目录若经 pg_class 记依赖也一并在；
+    /// ⑦ 触发器：仅 <c>UPDATE OF 列</c> 与 <c>WHEN</c> 子句引用列时会在 pg_trigger 上留下列级依赖
+    /// （实测 PG 18.6 会挡住 DROP COLUMN，触发器函数体里读列则不留）；系统内部生成的 FK 触发器除外，
+    /// 那是外键那一支的事。
+    /// ⑧ 继承列（分区子表上的列也是继承列）：删它被 42P16 拒（实测 PG 18.6 对分区叶表报
+    /// "cannot drop inherited column"），分区叶表自己不在 pg_partitioned_table 里，靠这一支兜住。
+    /// ⑨ 行级安全策略、分区键、发布依赖（列清单与行过滤）分别在 <see cref="PolicyBlockersUnion"/> /
+    /// <see cref="PartitionKeyBlockersUnion"/> / <see cref="PublicationBlockersUnion"/>，按内核版本追加。
     /// 读侧不把"没列出来"当成"这一列上没有依赖"。</summary>
     const string ColumnDropBlockersSql = """
         SELECT a.attname, con.conname,
@@ -132,6 +142,89 @@ public class PostgreSqlSchemaReader : ISchemaReader
           AND d.objsubid > 0 AND d.refobjsubid > 0
           AND d.objsubid <> d.refobjsubid
           AND ns.nspname = @schema AND t.relname = @table
+        UNION
+        SELECT a.attname, ga.attname, '生成列'
+        FROM pg_depend d
+        JOIN pg_attrdef ad ON ad.oid = d.objid AND ad.adrelid = d.refobjid
+        JOIN pg_class t ON t.oid = d.refobjid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+        JOIN pg_attribute ga ON ga.attrelid = ad.adrelid AND ga.attnum = ad.adnum
+        WHERE d.classid = 'pg_attrdef'::regclass
+          AND d.refclassid = 'pg_class'::regclass
+          AND d.refobjsubid > 0
+          AND ns.nspname = @schema AND t.relname = @table
+          AND a.attnum > 0 AND ga.attnum <> a.attnum
+        UNION
+        SELECT a.attname, tg.tgname, '触发器（按列）'
+        FROM pg_depend d
+        JOIN pg_trigger tg ON tg.oid = d.objid AND NOT tg.tgisinternal
+        JOIN pg_class t ON t.oid = d.refobjid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+        WHERE d.classid = 'pg_trigger'::regclass
+          AND d.refclassid = 'pg_class'::regclass
+          AND d.refobjsubid > 0
+          AND ns.nspname = @schema AND t.relname = @table
+          AND a.attnum > 0
+        UNION
+        SELECT a.attname, t.relname, '继承列'
+        FROM pg_attribute a
+        JOIN pg_class t ON t.oid = a.attrelid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        WHERE a.attinhcount > 0
+          AND ns.nspname = @schema AND t.relname = @table
+          AND a.attnum > 0 AND NOT a.attisdropped
+        """;
+
+    /// <summary>行级安全策略（pg_policy，9.5+）：策略表达式引用某列时 pg_depend 在 pg_policy 上留一行，
+    /// 删那一列会被库以 2BP01 拒（实测 PG 18.6）。这一张目录在 9.5 前的内核上不存在，按版本追加。</summary>
+    const string PolicyBlockersUnion = """
+        UNION
+        SELECT a.attname, p.polname, '行级安全策略'
+        FROM pg_depend d
+        JOIN pg_policy p ON p.oid = d.objid AND p.polrelid = d.refobjid
+        JOIN pg_class t ON t.oid = d.refobjid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+        WHERE d.classid = 'pg_policy'::regclass
+          AND d.refclassid = 'pg_class'::regclass
+          AND d.refobjsubid > 0
+          AND ns.nspname = @schema AND t.relname = @table
+          AND a.attnum > 0
+        """;
+
+    /// <summary>分区键列（pg_partitioned_table，10+）：删分区键不经过 pg_depend，库以 42P16 拒
+    /// （实测 PG 18.6）。partattrs 是 int2vector，按现有 indkey 的写法转数组。</summary>
+    const string PartitionKeyBlockersUnion = """
+        UNION
+        SELECT a.attname, t.relname, '分区键'
+        FROM pg_partitioned_table pt
+        JOIN pg_class t ON t.oid = pt.partrelid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(pt.partattrs::int[])
+        WHERE ns.nspname = @schema AND t.relname = @table
+          AND a.attnum > 0
+        """;
+
+    /// <summary>发布依赖（pg_publication_rel，10+）：<c>CREATE PUBLICATION … FOR TABLE t (col,…)</c> 的列清单
+    /// （15+）或 <c>WHERE (col &gt; 0)</c> 行过滤（15+）都经 pg_depend 在 pg_publication_rel 上记下列级依赖，
+    /// 删列被 2BP01 拒（实测 PG 18.6 两种都拒，且两种的 d.refobjsubid 都指向那一列）。
+    /// 列清单/行过滤是 15 才有的，按版本追加。</summary>
+    const string PublicationBlockersUnion = """
+        UNION
+        SELECT a.attname, pub.pubname, '发布依赖'
+        FROM pg_depend d
+        JOIN pg_publication_rel pr ON pr.oid = d.objid AND pr.prrelid = d.refobjid
+        JOIN pg_publication pub ON pub.oid = pr.prpubid
+        JOIN pg_class t ON t.oid = d.refobjid
+        JOIN pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+        WHERE d.classid = 'pg_publication_rel'::regclass
+          AND d.refclassid = 'pg_class'::regclass
+          AND d.refobjsubid > 0
+          AND ns.nspname = @schema AND t.relname = @table
+          AND a.attnum > 0
         """;
 
     /// <summary>量纲探测，只读目录表：不建临时表、不写数据（生产库常禁 DDL 权限）。
@@ -216,16 +309,52 @@ public class PostgreSqlSchemaReader : ISchemaReader
     }
 
     /// <summary>删列依赖那一趟。开成虚口是给 DuckDB 那种"共享 PG 血统、目录视图却未必齐"的叶子退回
-    /// 不去查（它们没有这一格的实测读数）；契约要求返回可空清单，默认这一家真查。</summary>
+    /// 不去查（它们没有这一格的实测读数）；契约要求返回可空清单，默认这一家真查。
+    /// 策略/分区键/发布列清单三张目录各要 9.5 / 10 / 15 才有，按内核版本追加；版本号读不出的家
+    /// （血统叶子各自的私有内核号）先按全量查一次，撞上缺目录的旧内核再退回只查恒有的那几支。</summary>
     protected virtual async Task<IReadOnlyList<SchemaColumnBlocker>?> ReadColumnDropBlockersAsync(
         DbConnection connection,
         string schema,
         TableInfo table,
         CancellationToken ct)
     {
+        var version = ParseVersion(connection.ServerVersion);
+        var sql = new StringBuilder(ColumnDropBlockersSql);
+
+        if (version is null || version >= new Version(9, 5))
+            sql.AppendLine().Append(PolicyBlockersUnion);
+
+        if (version is null || version >= new Version(10, 0))
+            sql.AppendLine().Append(PartitionKeyBlockersUnion);
+
+        if (version is null || version >= new Version(15, 0))
+            sql.AppendLine().Append(PublicationBlockersUnion);
+
+        if (version is null && sql.Length > ColumnDropBlockersSql.Length)
+        {
+            try
+            {
+                return await ReadBlockersAsync(connection, sql.ToString(), schema, table, ct).ConfigureAwait(false);
+            }
+            catch (DbException)
+            {
+                return await ReadBlockersAsync(connection, ColumnDropBlockersSql, schema, table, ct).ConfigureAwait(false);
+            }
+        }
+
+        return await ReadBlockersAsync(connection, sql.ToString(), schema, table, ct).ConfigureAwait(false);
+    }
+
+    static async Task<IReadOnlyList<SchemaColumnBlocker>> ReadBlockersAsync(
+        DbConnection connection,
+        string sql,
+        string schema,
+        TableInfo table,
+        CancellationToken ct)
+    {
         var blockers = new List<SchemaColumnBlocker>();
 
-        await using var command = Command(connection, ColumnDropBlockersSql);
+        await using var command = Command(connection, sql);
         command.Parameters.Add(Parameter(command, "schema", schema));
         command.Parameters.Add(Parameter(command, "table", table.Name));
 
@@ -235,6 +364,22 @@ public class PostgreSqlSchemaReader : ISchemaReader
             blockers.Add(new SchemaColumnBlocker(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
 
         return blockers;
+    }
+
+    /// <summary>从 connection.ServerVersion 开头取数字点串；Npgsql 给 "18.6" 这一类，带后缀或前缀的
+    /// 解析不出就返回 null（调用方按"版本未知"处理，不按旧版赌目录）。</summary>
+    static Version? ParseVersion(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+
+        var span = text.AsSpan().Trim();
+        var length = 0;
+
+        while (length < span.Length && (char.IsDigit(span[length]) || span[length] == '.'))
+            length++;
+
+        return length > 0 && Version.TryParse(span[..length].TrimEnd('.'), out var version) ? version : null;
     }
 
     /// <summary>索引一趟读两件事：非主键的那几条原样交回，主键那一条的列回写进 SchemaColumn.IsPrimaryKey

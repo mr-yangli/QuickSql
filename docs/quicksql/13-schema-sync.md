@@ -42,15 +42,22 @@ File.WriteAllText($"schema_{DateTime.Now:yyyyMMddHHmmss}.sql", result.Ddl);
 | 重发列/表备注 | 新增/被改/备注变了的列（`ALTER` 会抹掉备注，必须重发） |
 | `CREATE INDEX` | 契约有、库里没有的索引（判据是列的序列，不是名字） |
 | `DROP INDEX` | 库里多出的索引——一般**只在 `SchemaSyncDropIndexes = true` 才发**（删索引有拖慢查询风险，单独显式开）；例外：覆盖被删列的普通索引是删列的依赖物，开 `SchemaSyncDropColumns` 时会自动先进 `DropIndexes` 先删 |
-| `DROP COLUMN` | 库里多出的列——**只在 `SchemaSyncDropColumns = true` 才发**（删列会带走那一列的数据，单独显式开）；覆盖该列的普通索引会先进 `DropIndexes` 先删，**即使 `SchemaSyncDropIndexes` 没开**——顺序固定为 `DROP INDEX` → `DROP COLUMN`；被唯一约束或主键引用的列、被库里其他依赖对象引用（外键/检查与默认约束/计算列与生成列/表达式或部分索引/架构绑定视图函数等）的列、以及读不回索引清单的家（`SchemaTable.Indexes` 为 `null`）不删列 |
+| `DROP COLUMN` | 库里多出的列——**只在 `SchemaSyncDropColumns = true` 才发**（删列会带走那一列的数据，单独显式开）；覆盖该列的普通索引会先进 `DropIndexes` 先删，**即使 `SchemaSyncDropIndexes` 没开**——顺序固定为 `DROP INDEX` → `DROP COLUMN`；被唯一约束或主键引用的列、被库里其他依赖对象引用（外键/检查与默认约束/计算列与生成列/表达式或部分索引/架构绑定视图函数/统计信息/分区键与继承列/行级安全策略/按列触发器/发布依赖/非行存索引（列存、XML、空间、全文）/时态表系统生成列等）的列、以及读不回索引清单的家（`SchemaTable.Indexes` 为 `null`）不删列 |
 
-**删列与依赖索引的顺序**：「有索引先删索引，再删列」。开了 `SchemaSyncDropColumns` 之后，被额外列覆盖的普通索引是删列的依赖物：计划层把它排进 `DropIndexes`（即使 `SchemaSyncDropIndexes = false`），执行层先发 `DROP INDEX` 再发 `ALTER TABLE … DROP COLUMN`，并在 `DroppedIndexes` / `DroppedColumns` 各记一笔。唯一约束引用的列仍进 `Refused`（`DROP INDEX` 删不动约束）；读不回索引清单的家也不删列。外键、检查/默认约束、计算/生成列、表达式/部分索引、架构绑定视图等挡 `DROP COLUMN` 的依赖对象由读侧（`SchemaTable.ColumnDropBlockers`）指名到列，计划层据此拒删并点名到具体对象（要人工先拆）。
+**删列与依赖索引的顺序**：「有索引先删索引，再删列」。开了 `SchemaSyncDropColumns` 之后，被额外列覆盖的普通索引是删列的依赖物：计划层把它排进 `DropIndexes`（即使 `SchemaSyncDropIndexes = false`），执行层先发 `DROP INDEX` 再发 `ALTER TABLE … DROP COLUMN`，并在 `DroppedIndexes` / `DroppedColumns` 各记一笔。唯一约束引用的列仍进 `Refused`（`DROP INDEX` 删不动约束）；读不回索引清单的家也不删列。外键、检查/默认约束、计算/生成列、表达式/部分索引、架构绑定视图、分区键等挡 `DROP COLUMN` 的依赖对象由读侧（`SchemaTable.ColumnDropBlockers`）指名到列，计划层据此拒删并点名到具体对象（要人工先拆）。
+
+**删列依赖按家读目录**（`SchemaTable.ColumnDropBlockers`；没读这一格的家返回 `null`，形状与空清单相同，不冒充"查过了"）：
+
+- **SQL Server**：默认/检查约束、外键（出向与入向）、计算列、架构绑定视图/函数、用户统计信息、非行存索引（列存、XML、空间；`sys.indexes.type` 不是 1/2）、全文索引、分区列，以及 2016+ 的时态表周期列与账本系统生成列（按 `ServerVersion` 大版本 ≥ 13 时另查 `generated_always_type`）。
+- **PostgreSQL 血统**：外键/CHECK 约束、表达式与部分索引、视图/物化视图/规则、生成列（`pg_attrdef`）、`UPDATE OF 列` 与 `WHEN` 子句引用的按列触发器、继承列（分区叶表的列也走这一支）；按 `ServerVersion` 追加：9.5+ 行级安全策略，10+ 分区键（`pg_partitioned_table`），15+ 发布列清单与行过滤（`pg_publication_rel`）。版本号解析不出时先全量试一次，撞上缺目录的旧内核再退回基本支。
+- **MySQL 血统（MySQL／TiDB／OceanBase 共用）**：外键（双向）与分区键；8.0.13+ 函数索引，8.0.16+ CHECK 约束，5.7+ 生成列（按版本号门控）。MySQL 8.4.8 有 live 读数；OceanBase 实例未能连上，读侧与 MySQL 共用同一批目录查询，尚未实测。
+- **DuckDB**：不读 `ColumnDropBlockers`（固定返回 `null`，避免拿未验证的 PG 目录查询撞死整趟同步），删列前只自动处理普通索引依赖；库里的约束/视图等依赖不经过这一格，对 DuckDB 开 `SchemaSyncDropColumns` 前请自行确认（或保持默认关）。
 
 **收紧 `NOT NULL` 之前先问库一句**：把可空列收紧成 `NOT NULL` 的 `ALTER`，发之前逐列探"存量里有没有空值"——有空值整句不发（进 `SkippedNullabilityTightening` 并给出路：回填后下一趟自动收紧）；探针答不出照发并在 `NotJudged` 记一行。
 
 **计划层就拒的（永远不做，进 `Refused`）**：
 
-- 删列（默认不删；`SchemaSyncDropColumns = true` 才删，删列带走数据；被唯一约束/主键引用的列、被外键/检查与默认约束/计算与生成列/表达式或部分索引/架构绑定视图函数等依赖对象引用的列，以及读不回索引清单的家仍拒）；
+- 删列（默认不删；`SchemaSyncDropColumns = true` 才删，删列带走数据；被唯一约束/主键引用的列、被外键/检查与默认约束/计算与生成列/表达式或部分索引/架构绑定视图函数/统计信息/分区键与继承列/行级安全策略/按列触发器/发布依赖/非行存索引/时态表系统生成列等依赖对象引用的列，以及读不回索引清单的家仍拒）；
 - 主键任何不一致（改主键要连外键索引重建，未建模）;
 - 自增/值归库给的列缺在库里或形状不符；
 - NOT NULL 新列而库里已有行没值可填（先按可空建、回填、再收紧）;

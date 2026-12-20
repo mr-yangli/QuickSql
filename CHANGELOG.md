@@ -8,6 +8,17 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
 > - 分档为 新增 / 变更 / 修复 / 移除；标 **破坏性** 的改动，消费方升级时要动代码。
 > - 版本日期取该版本在 NuGet 上可还原之日，不是提交日。
 
+## 未发布
+
+### 修复
+
+- **结构同步删列的隐藏依赖补全（2026-12-20）**：12.1.0 的 `ColumnDropBlockers` 只收了首轮实测的几类依赖；这一轮在 PG 18.6 / SQL Server 13.0（2016）/ MySQL 8.4.8 上逐类探针，发现仍有对象会让 `DROP COLUMN` 撞库而读侧没报，现已补齐并全部归入 `Refused`（仍不改变默认关与 opt-in 语义，也不放宽任何已有拒绝）：
+  ① **PostgreSQL 血统**：生成列（依赖落在 `pg_attrdef`，旧 `pg_class` 支在 PG 18 上不出行）、`UPDATE OF 列` 与 `WHEN` 子句引用的按列触发器（`pg_trigger`，排除内部 FK 触发器）、继承列（分区叶表上的列也走这一支，单删报 42P16）；按 `ServerVersion` 追加 9.5+ 行级安全策略（`pg_policy`）、10+ 分区键（`pg_partitioned_table`）、15+ 发布依赖（`pg_publication_rel` 的列清单与 `WHERE` 行过滤都记列级 `pg_depend`）。版本号解析不出时先全量试一次，撞上缺目录的旧内核再退回基本支。
+  ② **SQL Server**：非行存索引（列存 / XML / 空间，`sys.indexes.type` 不是 1/2，删列报 5074）、全文索引（`sys.fulltext_index_columns`，报 7614）、分区列（`sys.index_columns.partition_ordinal > 0`，分区堆与聚簇索引都覆盖，报 5074）、时态表周期列与账本系统生成列（`generated_always_type <> 0`，大版本 ≥ 13 才查，时态周期列报 5074）。普通索引仍走 `DropIndexes` 先删后删列那条路，不混进 blocker。
+  ③ **MySQL 血统（MySQL / TiDB / OceanBase 共用）**：分区键列（`information_schema.partitions.partition_expression` 按反引号包住的列名匹配，HASH / KEY / RANGE COLUMNS 都命中，裸列名也兜一层；报 3855）。
+  ④ **DuckDB**：仍不读 `ColumnDropBlockers`（固定返回 `null`），避免拿未验证的 PG 目录查询撞死整趟同步；13 篇 §2 已写明对 DuckDB 开 `SchemaSyncDropColumns` 前要自行确认库内约束/视图等依赖。
+  文档同步：`docs/quicksql/13-schema-sync.md` §2 加"删列依赖按家读目录"清单（含版本门控与 DuckDB / OceanBase 未实测注记），`notes.md` 决策记录补记。判据：`StructureSyncPathTests` 扩到 9 颗——库内依赖用例 PG 加生成列/行级安全策略/`UPDATE OF` 触发器、SQL Server 加非行存列存索引；分区键用例三家各摆一张分区表（PG 另摆分区叶表验证继承列），SQL Server 新增时态周期列用例；其余依赖（PG 物化视图、SQL Server XML/空间/全文索引、MySQL 生成列等）由本轮 live 探针逐类确认。读数：Release 全解决方案 0 错误（1 条既有 MSB3246）；离线方言册 **1809/0 失败/0 跳过**；集成 SQL Server **303/0 失败/24 跳过**（`StructureSyncPathTests` 9/9）、PostgreSQL **303/0 失败/36 跳过**（`StructureSyncPathTests` 8 跑 + 1 家专属跳过）、MySQL **303/0 失败/39 跳过**（同左）；OceanBase 实例仍连不上，未取 live 读数。
+
 ## 12.1.0 — 2026-12-19
 
 ### 新增

@@ -162,6 +162,22 @@ public sealed class MySqlSchemaReader : ISchemaReader
           AND s.expression IS NOT NULL
         """;
 
+    /// <summary>分区键列（information_schema.partitions，各版本都有）：分区表达式里出现某列时删它会被库以
+    /// 3855 拒（实测 MySQL 8.4.8）。表达式文本里的列名带反引号（实测 HASH / RANGE COLUMNS 都是
+    /// <c>`legacy`</c>），按反引号包住的列名匹配，避免把 "Id" 匹配进 "Id2"。</summary>
+    const string PartitionKeyBlockersSql = """
+        SELECT DISTINCT c.column_name, c.table_name, '分区键'
+        FROM information_schema.partitions p
+        JOIN information_schema.columns c
+          ON c.table_schema = p.table_schema AND c.table_name = p.table_name
+         AND (p.partition_expression LIKE CONCAT('%`', REPLACE(c.column_name, '`', '``'), '`%')
+              OR p.partition_expression = c.column_name)
+        WHERE p.table_schema = COALESCE(NULLIF(@schema, ''), DATABASE())
+          AND p.table_name = @table
+          AND p.partition_expression IS NOT NULL
+          AND p.partition_expression <> ''
+        """;
+
     /// <summary>生成列（VIRTUAL / STORED，5.7+ 的 generation_expression）：生成列依赖基础列，
     /// 删基础列前 MySQL 会报 generated column dependency 而拒。读侧把生成列指名到它引用的基础列上。</summary>
     const string GeneratedColumnBlockersSql = """
@@ -185,6 +201,7 @@ public sealed class MySqlSchemaReader : ISchemaReader
         var blockers = new List<SchemaColumnBlocker>();
 
         await ReadAsync(connection, ForeignKeyBlockersSql, table, blockers, ct).ConfigureAwait(false);
+        await ReadAsync(connection, PartitionKeyBlockersSql, table, blockers, ct).ConfigureAwait(false);
 
         // 旧版本（5.7 前的目录 / OceanBase 的兼容号 / MariaDB）没有下面的表或列：
         // 只在明确的 MySQL 8 版本号上查，不拿未知目录去撞整趟同步。版本解析失败按旧版处理。

@@ -42,9 +42,12 @@ public sealed class SqlServerSchemaReader : ISchemaReader
 
     /// <summary>删列前除了普通索引/唯一约束/主键之外还会挡住 <c>DROP COLUMN</c> 的库对象：
     /// 默认约束、检查约束（列级与表级）、外键（本表出向与被别的表引用）、计算列、
-    /// 架构绑定的视图/函数引用、用户建的统计信息。它们都不是 DROP INDEX 删得掉的普通索引
-    /// （计算列/统计信息/架构绑定引用也不是索引），读侧只负责把它们指名到列上，
-    /// 计划层据此拒删这一列，不留给执行层撞库。</summary>
+    /// 架构绑定的视图/函数引用、用户建的统计信息、分区列（<c>sys.index_columns.partition_ordinal &gt; 0</c>：
+    /// 分区堆与聚簇索引都记在这里，删它被 5074 拒，实测 SQL Server 13.0），
+    /// 以及不走普通行存索引那一族（XML／空间／列存索引：<c>sys.indexes.type</c> 不是 1/2，
+    /// 索引清单那条 SQL 刻意不收它们，但删列时库会以 5074 拒；全文索引同理，列上启用了全文搜索时
+    /// 删列被 7614 拒）。它们都不是 DROP INDEX 删得掉的普通索引（计算列/统计信息/架构绑定引用
+    /// 也不是索引），读侧只负责把它们指名到列上，计划层据此拒删这一列，不留给执行层撞库。</summary>
     const string ColumnDropBlockersSql = """
         SELECT c.name AS column_name, dc.name AS blocker_name, N'默认约束' AS kind
         FROM sys.default_constraints dc
@@ -98,6 +101,34 @@ public sealed class SqlServerSchemaReader : ISchemaReader
         JOIN sys.stats_columns sc ON sc.object_id = s.object_id AND sc.stats_id = s.stats_id
         JOIN sys.columns c ON c.object_id = sc.object_id AND c.column_id = sc.column_id
         WHERE s.object_id = OBJECT_ID(@table) AND s.user_created = 1
+        UNION
+        SELECT c.name, i.name, N'非行存索引'
+        FROM sys.indexes i
+        JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+        JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+        WHERE i.object_id = OBJECT_ID(@table) AND i.type NOT IN (0, 1, 2)
+          AND i.is_hypothetical = 0 AND i.name IS NOT NULL AND ic.column_id > 0
+        UNION
+        SELECT c.name, OBJECT_NAME(fic.object_id), N'全文索引'
+        FROM sys.fulltext_index_columns fic
+        JOIN sys.columns c ON c.object_id = fic.object_id AND c.column_id = fic.column_id
+        WHERE fic.object_id = OBJECT_ID(@table)
+        UNION
+        SELECT c.name, t.name, N'分区列'
+        FROM sys.index_columns ic
+        JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+        JOIN sys.tables t ON t.object_id = ic.object_id
+        WHERE ic.object_id = OBJECT_ID(@table) AND ic.partition_ordinal > 0
+        """;
+
+    /// <summary>系统生成的列：时态表的周期列（<c>GENERATED ALWAYS AS ROW START/END</c>，
+    /// <c>generated_always_type</c> = 1/2）删它会撞历史表上的索引依赖（实测 SQL Server 13.0 报 5074）；
+    /// 2022 起的账本表生成的时序列同样落在这一格（<c>&lt;&gt; 0</c> 一并兜住）。
+    /// <c>generated_always_type</c> 是 2016（13.x）才有的列，只在大版本号读得出且 ≥ 13 时另查这一句。</summary>
+    const string TemporalPeriodBlockersSql = """
+        SELECT c.name, c.name, N'系统生成列'
+        FROM sys.columns c
+        WHERE c.object_id = OBJECT_ID(@table) AND c.generated_always_type <> 0
         """;
 
     /// <summary>量纲探测。只读目录视图与会话属性，不建临时表、不写数据：
@@ -184,9 +215,31 @@ public sealed class SqlServerSchemaReader : ISchemaReader
         TableInfo table,
         CancellationToken ct)
     {
+        var blockers = await ReadBlockersAsync(connection, ColumnDropBlockersSql, table, ct).ConfigureAwait(false);
+
+        if (TryGetMajorVersion(connection.ServerVersion, out var major) && major >= 13)
+        {
+            await using var command = Command(connection, TemporalPeriodBlockersSql);
+            command.Parameters.Add(Parameter(command, "table", Qualified(table)));
+
+            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                blockers.Add(new SchemaColumnBlocker(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        }
+
+        return blockers;
+    }
+
+    static async Task<List<SchemaColumnBlocker>> ReadBlockersAsync(
+        DbConnection connection,
+        string sql,
+        TableInfo table,
+        CancellationToken ct)
+    {
         var blockers = new List<SchemaColumnBlocker>();
 
-        await using var command = Command(connection, ColumnDropBlockersSql);
+        await using var command = Command(connection, sql);
         command.Parameters.Add(Parameter(command, "table", Qualified(table)));
 
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -195,6 +248,24 @@ public sealed class SqlServerSchemaReader : ISchemaReader
             blockers.Add(new SchemaColumnBlocker(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
 
         return blockers;
+    }
+
+    /// <summary>ServerVersion 形如 "13.00.6500"（SQL Server 2016 = 13）。解析不出返回 false，
+    /// 调用方跳过 2016+ 才有的目录列，不拿旧版去撞缺列。</summary>
+    static bool TryGetMajorVersion(string? text, out int major)
+    {
+        major = 0;
+
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        var span = text.AsSpan().Trim();
+        var length = 0;
+
+        while (length < span.Length && char.IsDigit(span[length]))
+            length++;
+
+        return length > 0 && int.TryParse(span[..length], out major);
     }
 
     /// <summary>索引一趟读两件事：非主键的那几条原样交回，主键那一条的列回写进 SchemaColumn.IsPrimaryKey。
