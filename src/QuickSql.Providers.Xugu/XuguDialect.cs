@@ -27,6 +27,9 @@ public sealed class XuguDialect(XuguTypes types, XuguKeys keys, XuguValues value
     /// 前缀错了会红在每一条语句上，是本文件里最便宜就能证伪的一格。</summary>
     public override char ParameterPrefix => ':';
 
+    /// <summary>本家的 SELECT 要带单行源：连接测试用 dual。</summary>
+    public override string ConnectionProbeSql => "SELECT 1 FROM dual";
+
     public override string GetStoreType(ColumnContract column) => types.GetStoreType(column);
 
     /// <summary>没有 UPDATE … FROM，合并档整批退回一句一实体。这颗开关不是错误豁免：EmitJoinedSources 仍然抛——

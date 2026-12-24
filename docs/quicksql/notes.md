@@ -141,6 +141,7 @@
 - `src/QuickSql.Core/Execution/QuickSqlTransaction.cs → Rollback`：doc 对齐账——原稿注释写"不抛"与实现一直不符（try/finally 没有 catch，驱动的回滚错误照抛）；承诺已改为如实：幂等与 Finish 一定执行，异常照实向上。
 - `src/QuickSql.Core/Execution/TransactionCapability.cs → 类注释`：历史账——分岔依据补齐前，全 src/ 对 `DbCapabilities.Transactions` 掩码的真实读者为零（只有 SchemaSyncer 读过别的位），"能力位零消费者"旧账靠立读者结掉，不是靠改位表；行为诚实条款同段也住在位注释与用法册 §2.4，三处同源、改判必须三处一起动。
 - `src/QuickSql.Core/Execution/ConnectionSources.cs → 类注释`：连接串"不进版本库"的边界——连接串只活在这一格与 Options 上，不进元数据、不进契约。
+- `src/QuickSql.Core/Execution/AdoExecutor.ConnectionTest.cs → TestConnectionAsync`（2026-12-24 新增）：连接测试只返回 `true`/`false`，测缺省集群 `main` 的主库。打开失败、`OnConnectionOpened` 回调失败、探测失败、归还失败都转成 `false` 不向上抛；驱动缺失抛 `DriverNotAvailableException`，取消抛 `OperationCanceledException`。每次用配置串新开一条连接，不借环境事务或会话连接、不走 AOP，并在打开后调 `OnConnectionOpened`。探测句走 `ISqlDialect.ConnectionProbeSql`：默认 `SELECT 1`，`DialectBase` 给出虚默认，Oracle 血统、虚谷覆写 `SELECT 1 FROM dual`，GBase 8s 覆写 `SELECT 1 FROM systables WHERE tabid = 1`。**未实测边界**：探测句只在离线册里验证了发出文本与流程，尚未在真库上逐家跑过 `TestConnectionAsync`；尤其 TDengine 的 `SELECT 1` 无 FROM 形本次没有复核。
 - `src/QuickSql.Core/Execution/RawSql.cs → ShapeOf / ArgsShape`（2026-11-30 P1-4）：参数对象属性形状按运行期 Type 缓存（`ConcurrentDictionary<Type, ArgsShape>`，GetProperties+滤索引器只扫一次），值仍每执行 GetValue（值各异不得缓存）。RawCount 与 Usable 分存守住两颗不同报错（「没有公共实例属性」vs「只有索引器」）。`[RequiresUnreferencedCode]` 标在 ShapeOf 方法上而非 lambda（lambda 是独立方法，DAM 标注不流入；IL2070/IL2111 两坑）。见证 RawSqlBench Alloc Ratio 0.91（−9%）、RawAdoTests 18/18。**余项**：Bind 摘前缀 Substring（见上 AdoExecutor→Bind 格，维持不做）。
 
 ## Orchestration

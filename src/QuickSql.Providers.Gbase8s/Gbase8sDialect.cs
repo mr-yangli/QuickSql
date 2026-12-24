@@ -23,6 +23,9 @@ public sealed class Gbase8sDialect(Gbase8sTypes types, Gbase8sKeys keys, Gbase8s
     /// 管不到语句骨架的发射次序——骨架那一边由 DialectBase 单一出口保证。</summary>
     public override char ParameterPrefix => '?';
 
+    /// <summary>本家没有无 FROM 的 SELECT；连接测试借 systables 的单行源形（与 InsertOrUpdate 同一颗单行源）。</summary>
+    public override string ConnectionProbeSql => "SELECT 1 FROM systables WHERE tabid = 1";
+
     public override string GetStoreType(ColumnContract column) => types.GetStoreType(column);
 
     /// <summary>没有 UPDATE … FROM，合并档整批退回一句一实体。这颗开关不是错误豁免：EmitJoinedSources 仍然抛——

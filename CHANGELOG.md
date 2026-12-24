@@ -10,6 +10,10 @@ QuickSql 各版本的变更，倒序排列（最新在上）。
 
 ## 未发布
 
+### 新增
+
+- **连接测试：`QuickSqlOrm.TestConnectionAsync`（2026-12-24）**：`await orm.TestConnectionAsync(ct)` 测缺省集群 `main` 的主库，只返回 `true`/`false`。每次用配置串新开连接、在 `OpenAsync` 后调 `OnConnectionOpened`，再以 `CommandTimeoutSeconds` 执行方言探测句；不借环境事务/会话连接，不经过 AOP 钩子。连接打开、回调、探测或归还失败返回 `false` 不向上抛；驱动缺失抛 `DriverNotAvailableException`，调用方 `ct` 取消抛 `OperationCanceledException`。探测句走新增的 `ISqlDialect.ConnectionProbeSql`（默认 `SELECT 1`；Oracle 血统与虚谷为 `SELECT 1 FROM dual`；GBase 8s 为 `SELECT 1 FROM systables WHERE tabid = 1`）。文档同步 `docs/quicksql/01-installation-and-connection.md` §4 与 `notes.md`。判据：离线方言册新增 8 颗 `ConnectionTestTests`；Release 全解决方案 **0 错误**（1 条既有 MSB3246）；离线方言册 **1817/0 失败/0 跳过**。**未实测**：探测句只在离线替身上验证，未在真库上逐家复跑（TDengine 沿用 `SELECT 1` 本次未复核）。
+
 ### 修复
 
 - **结构同步删列的隐藏依赖补全（2026-12-20）**：12.1.0 的 `ColumnDropBlockers` 只收了首轮实测的几类依赖；这一轮在 PG 18.6 / SQL Server 13.0（2016）/ MySQL 8.4.8 上逐类探针，发现仍有对象会让 `DROP COLUMN` 撞库而读侧没报，现已补齐并全部归入 `Refused`（仍不改变默认关与 opt-in 语义，也不放宽任何已有拒绝）：

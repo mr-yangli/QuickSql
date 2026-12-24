@@ -44,6 +44,9 @@ public abstract class DialectBase(IdentifierPolicy identifiers, IValueBinder val
     /// 一起覆写，只改开关会得到一处更靠里的抛。</summary>
     public virtual bool SupportsDriverSavepoints => true;
 
+    /// <summary>连接测试的探测句。默认 SELECT 1；不认无 FROM 的 SELECT 的方言按本家单行源覆写。</summary>
+    public virtual string ConnectionProbeSql => "SELECT 1";
+
     /// <summary>没有文本保存点的发射口：SupportsDriverSavepoints 取 true 的那一家永远走不到这里
     /// （执行层在驱动对象上直接调 DbTransaction.Save）。走到这里说明有人把那颗开关翻成 false 而没有给出
     /// 文本——与 EmitReturning 和 EmitJoinedSources 那两格同一条纪律：宁可抛，不要悄悄发一句它不认的文本，

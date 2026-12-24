@@ -160,6 +160,15 @@ QuickSql 包**不引用任何 ADO.NET 驱动**，驱动由应用侧提供，解�
 
 `orm` 上可读的属性：`Options`、`Provider`、`Schemas`（实体注册表）、`Aop`、`Compiler`、`Ado`（原生 SQL 口）、`Sources`（集群清单）、`PagingOrdering`、`Filters`（全局过滤器）、`Behaviors`（软删等行为注册）。
 
+### 连接测试
+
+`await orm.TestConnectionAsync(ct)` 测缺省集群 `main` 的主库，只返回 `true`/`false`。每次测试用配置串**新开**一条连接、调用 `OnConnectionOpened`，再执行该方言的探测句（`ISqlDialect.ConnectionProbeSql`，默认 `SELECT 1`；Oracle 血统与虚谷为 `SELECT 1 FROM dual`，GBase 8s 为 `SELECT 1 FROM systables WHERE tabid = 1`），超时取 `CommandTimeoutSeconds`。连接打开、回调、探测或归还失败返回 `false` 不向上抛；驱动缺失抛 `DriverNotAvailableException`，调用方 `ct` 取消抛 `OperationCanceledException`。不借环境事务或会话连接，也不经过 AOP 钩子。
+
+```csharp
+if (!await orm.TestConnectionAsync())
+    logger.LogWarning("数据库连接测试失败");
+```
+
 ## 5. 换数据库：动的是哪三处
 
 同一份应用、同一副实体、同一批查询写入代码，从一座库挪到另一座库：

@@ -534,6 +534,11 @@ public sealed class QuickSqlOrm
         }
     }
 
+    // ── 连接测试 ────────────────────────────────────────────
+    /// <summary>测缺省集群 main 的主库：连通并跑通探测句为 true，否则为 false。驱动缺失仍抛，取消时抛 OperationCanceledException。</summary>
+    public Task<bool> TestConnectionAsync(CancellationToken ct = default)
+        => Ado.TestConnectionAsync(ct);
+
     // ── 结构同步 ──────────────────────────────────────────────
 
     /// <summary>同步已注册实体的表结构，按 SchemaSync 策略决定行为：Disabled 返回空结果；Execute 建缺失的表，

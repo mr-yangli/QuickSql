@@ -63,6 +63,10 @@ public interface ISqlDialect
     /// 离写它的人更远一格。</summary>
     bool SupportsDriverSavepoints { get; }
 
+    /// <summary>连接测试发的那一句探测 SQL。默认 SELECT 1；不认无 FROM 的 SELECT 的方言
+    /// （Oracle 血统、虚谷、GBase 8s 等）自己覆写成单行源形。</summary>
+    string ConnectionProbeSql => "SELECT 1";
+
     /// <summary>发射"创建保存点"那一句文本。只在 SupportsDriverSavepoints 为 false 时被调用，
     /// 且必须与下面两口收同一个 savepointName：名字由 AdoExecutor 按外层事务上的计数器生成
     /// （形状 quicksql_sp_n，字母数字下划线、全部小写，不是用户输入），三口一旦在字形上分岔，

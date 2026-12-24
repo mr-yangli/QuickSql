@@ -31,6 +31,9 @@ public class OracleDialect(
     /// <summary>没有"把另一张表带进写语句"的那种语法（见 EmitJoinedSources 那一条）。</summary>
     public override bool SupportsJoinedWrites => false;
 
+    /// <summary>这一族的 SELECT 必须带单行源：连接测试用 dual。达梦与神通继承这一格。</summary>
+    public override string ConnectionProbeSql => "SELECT 1 FROM dual";
+
     /// <summary>目标不起别名，所以它在 SET 与 WHERE 里用自己的表名引用自己。
     /// 刻意不带模式前缀：UPDATE sch."ORDERS" SET … WHERE sch."ORDERS"."Id" = :p 在这一家不合法，
     /// 目标一旦限定到模式，引用侧就只认那个不带模式的名字。</summary>
